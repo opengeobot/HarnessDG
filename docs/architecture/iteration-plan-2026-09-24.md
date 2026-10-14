@@ -36,17 +36,37 @@ Flyway 迁移（最新 V44；原账面 V43 已被 `be6c75d` 2026-10-13 入库的
 
 - **G1 文件内容浏览（范式 #4）**：Tree 有目录骨架但 `selectable={false}`、无单文件内容面板；
   契约无 blob/内容端点（仅 `/{versionId}/artifacts` 扁平清单）。需契约先行。
+  （§146 复验回填：09-24 快照；已随 `TASK-P0BR-077`（READY、`approvedBy: User` 10-10）收口链实施——契约
+  `/content` 代理端点（`aihub-v1.yaml` L3011）＋`ArtifactContentPanel`＋`AssetDetailPage` Tree 接线，
+  后端 `be6c75d`＋前端 `fae0851`（10-13）合入；`EVD-P0BR-077-001` status PASS 但 `review.accepted: false`
+  ＝IMPLEMENTED_UNVERIFIED，E4 人工验收待验证权威。）
 - **G2 图片预览渲染（B5 残余）**：`PreviewJobHandler` 对 image 只写引用 note，
   注释声称的 presigned 渲染端点在代码与契约中均不存在——链路断在最后一步。
+  （§146 复验回填：已随 `TASK-P0BR-068` 闭合（§4.3 收口在账）——`PreviewController` 服务端代理流式端点
+  ＋契约 `renderPreviewArtifact`＋`PreviewPanel` blob/ObjectURL 渲染＋`preview-image.spec.ts` E2E 全在位；
+  原句「presigned 端点不存在」系 09-24 快照，实际收口路径为服务端代理而非 presigned 票据。）
 - **G3 订阅（范式 #12 前半）**：`asset_subscription` 表（V15）仅承载讨论订阅
   （POST/GET `/discussions/subscription`）；无独立订阅资源 REST、无个人中心 UI、前端零接线。
+  （§146 复验回填：讨论订阅面已闭合（§4.1，`0620940`）；独立 `/subscriptions` 资源缺口维持开放——
+  后续卡 `TASK-P0BR-079/080/081` 全 DRAFT（`implementationAuthorized: false`，§146 复验）待人类批准。）
 - **G4 收藏（范式 #12 后半）**：全仓无 favorite/bookmark 建模——无表、无端点、无 UI。需前向迁移 V44+。
+  （§146 复验回填：favorite/bookmark 于 backend/frontend/contracts/compose db 四域 Grep 0 命中复证——
+  缺口仍开放；V44 号位已被 078 `split_stats` 占用，前向迁移顺延 V45+（§4.5/§4.6 已按此立卡）。）
 - **G5 Split 切换（范式 #6 残余）**：预览投影无 train/validation/test 维度，前端不传 split 参数。
   DEC-008 `REQ-DST-DETAIL-001` 要求确认是否含 Split；若含则需后端投影扩展。
+  （§146 复验回填：「要求确认」措辞过期——DEC-015 已 ACCEPTED（§4.3 复证，含 Split 属既定要求）；
+  已随 `TASK-P0BR-078`（READY、`approvedBy: User` 10-10）收口链实施——V44 `split_stats` 迁移＋契约
+  `splits` 可选分量（`aihub-v1.yaml` L5056—5072）＋`PreviewJobHandler` 分片解析＋`PreviewPanel`
+  Subset/Split 选择器，`be6c75d`＋`fae0851` 合入；`EVD-P0BR-078-001` PASS 但 `review.accepted: false`
+  （enumeration 缺口待裁定）＝IMPLEMENTED_UNVERIFIED。）
 - **G6 版本切换器（范式 #5 残余）**：详情页外壳内是否有版本下拉 + URL/query-key 联动
   （REQ-DST-DETAIL-001 明确规则）待细验；`dvcFile/dvcHash` 字段在版本面板的渲染待核。
+  （§146 复验回填：已闭合——§4.1/§4.3 复证 `AssetDetailPage` 版本下拉 `?version=` URL 联动＋版本化
+  Query Key＋gitTag/sourceCommit/manifestDigest 渲染在位。）
 - **G7 工程小项**：`publishVersion`（`features/version/api.ts`）死代码；
   `useDocumentTitle` BASE_TITLE 硬编码；`client.ts` 网络错误兜底中文；孤儿 i18n 键 `access.tokensComingSoon`。
+  （§146 复验回填：已闭合——§4.1/§4.3 复证 `publishVersion` 全前端零命中、`useDocumentTitle.ts` L11 与
+  `client.ts` L137—143 修复在位。）
 - **G8 文档对账**：`implementation-status-2026-07-31.md` L66 Parquet 描述过期（已修正）；
   `aihub-v1.yaml` 注解数 135 与操作数已对账（§144 复验回填：原「135 = 133 个端点级注解 + 文件头 2 处注释提及」
   分解式失实——现势 135 = 135 个端点键行（`be6c75d` 10-13 新增 2 端点未同步本句），全文件注释提及 operationId 0 处，无孤儿注解）。
@@ -63,26 +83,36 @@ Flyway 迁移（最新 V44；原账面 V43 已被 `be6c75d` 2026-10-13 入库的
 （AI 可起草，不得自批）；实现前跑 `validate-spec.ps1` / `validate-task-card.ps1`。
 
 ### Wave α — 工程收尾（无契约/迁移，风险最低）
-1. G7 全部小项：删 `publishVersion` 死代码（确认无调用方后）、i18n 残余三处、孤儿键清理。
+1. G7 全部小项：删 `publishVersion` 死代码（确认无调用方后）、i18n 残余三处、孤儿键清理（§146 复验：已闭合，§4.1/§4.3 复证在账）。
 2. G8 文档对账：修正 07-31 快照 Parquet 描述、OpenAPI 注解 135/133 对账（§144 复验：现势 135/135，旧分解式失实已回填）。
 - 建议 Task：并入既有 P1/P4 卡片的 remediation 口径，或新开 `TASK-P1-019`。
 
 ### Wave β — 获取体验（契约先行）
 3. G1 文件内容浏览：新 REST 端点（版本文件树 + 单文件内容代理，权限过滤 + 防枚举 + 大小上限 + 审计），
    OpenAPI 登记为 `implemented-unverified`，前端 Files Tab 接 Tree onSelect + 内容面板。
+   （§146 复验：已随 `TASK-P0BR-077` 实施入库 `be6c75d`/`fae0851`，E4 验收待 `review.accepted`。）
 4. G2 图片预览：新增 presigned 渲染票据端点（复用 `DownloadController` 票据模式，短时效），
    前端 PreviewPanel 渲染 image 引用。
+   （§146 复验：已随 `TASK-P0BR-068` 闭合，实际收口路径＝`PreviewController` 服务端代理而非 presigned 票据；
+   本条 presigned 措辞系 09-24 出生方案，已被 §4.2/§4.3 修正为服务端代理口径。）
 - 需新 Task Card（建议 `TASK-P2-014` 文件浏览、`TASK-P3-011` 图片预览）。
+  （§146 复验：卡号建议已作废——G1 实际落地载体＝`TASK-P0BR-077`，G2＝`TASK-P0BR-068`。）
 
 ### Wave γ — 订阅与收藏（迁移 + REST + UI）
 5. G3 订阅：独立 `/subscriptions` 资源（列表/创建/退订，复用 `asset_subscription` 表；
    版本更新通知语义接既有通知总线），ProfilePage 增订阅区块，资产详情页增订阅按钮。
+   （§146 复验：讨论订阅面已闭合（§4.1，`0620940`）；独立资源面仍开放——后续卡 `TASK-P0BR-079/080` DRAFT 待批准。）
 6. G4 收藏：前向迁移 `V44__asset_favorite.sql`（含表/字段注释），REST + 列表页收藏标记 + 个人中心区块。
+   （§146 复验：favorite/bookmark 四域 0 命中复证仍开放；V44 已被 078 `split_stats` 占用，本条迁移号顺延 V45+。）
 - 需新 Task Card（建议 `TASK-P1-019`/`TASK-P1-020`，绑定 REQ 需先确认 page-catalog/需求文档补条目）。
+  （§146 复验：卡号建议已作废——Wave γ 后续载体实际立项为 `TASK-P0BR-079/080/081`，全 DRAFT 待人类批准。）
 
 ### Wave δ — 预览完善
 7. G6 版本切换器核验与补齐（详情页外壳版本下拉 + URL 联动 + dvcFile/dvcHash 渲染）。
+   （§146 复验：已闭合，§4.1/§4.3 复证在账。）
 8. G5 Split：先核对 DEC-008 验收口径；若属 REQ-DST-DETAIL-001 范围则扩展 preview 投影与前端选择器。
+   （§146 复验：DEC-015 已 ACCEPTED 定口径（§4.3）；已随 `TASK-P0BR-078` 实施入库 `be6c75d`/`fae0851`，
+   V44 `split_stats`＋契约 splits 分量＋前端 Subset/Split 选择器在位，E4 验收待 `review.accepted`。）
 
 ### Wave ε — 目标态立项（产品决策门，前置为 REQ/PAGE/ADR 增补）
 9. G9 各项逐一决策：最小可行顺序建议 = 文档中心（Redoc 挂 OpenAPI，纯前端低成本）→
@@ -4152,6 +4182,15 @@ L76/85/96/113 使用**裸字面量** `requirePermission(…, "asset:read")` 而�
   - **D6(大部) 成立**：`AccessPage`/`NotFoundPage`/`RouteGuard` 三文件均 `import { useTranslation }`（残余面归 G7，G7 闭合已在 §4.1 在账）。
 - **(s2) 定性与回填裁定**：§2 表 11 行证据指针**全部可达且符号级成立**——与 §144 G8 型（数值声明失实）不同，§2 各行系「证据指针」形态，指针目标文件/符号/迁移/测试均未漂移，**无需回填**。头注「本轮复核」时间戳（09-24）语义上老化属自然（本节即其现势复证记录），非账面失实。
 - **(s3) goal 判定、结论与偏差**：零新候选开号（复验全绿＝无差集可立案），活池 75＝(1)—(81) 持平（**连续十窗零产新**——第十次信号；(r5) 框架「零产新≠零动作」继续成立：本轮完成 §2 族收口，声明族复验面自此＝§1 头注/§2/§4 Wave α 均已扫过）。下轮候选＝§3「仍开放差距」表逐行现势复验——G3/G6/G7/G2/G8 已闭合但 §3 原表若仍列其为「开放」＝表体过期候选（§4.1 系增补式未回写 §3，若实锤则属 Wave α 回填面）。主路径仍为人类 W1—W6 并案裁落地后的回写复验对撞轮。偏差与 unproven：① 本轮为符号/文件级机械核验，未展开实现体语义（B1 dvc-cache 直读细节、B4 审计写出、F 族 8-Tab 逐项枚举未复核）；② 前端断言正确性未运行测试套件（vitest 未跑，仅静态在位证据）；③ 平台外人类决策盲区沿 §138 (l4)③；④ 无批准人。AI 零产品面触碰、零回填（无失实可修）。
+
+### 146. §3「仍开放差距」表逐项现势复验轮：G1/G5 经 077/078（人类 10-10 批准）实施入库、G2 归因更正为 068、G3/G4 开放复证——三态 IMPLEMENTED_UNVERIFIED；出生声明区十六处 Wave α 回填——2026-10-14，取证基准 HEAD `42b0dfa`
+
+- **(t0) 定面与查重**：沿 §145 (s3) 预告启动。§3 表（09-24 出生）与 §4 Wave 条目系「出生声明区」（无自锁 HEAD 时间戳），与 §4.1—§4.7「复取证快照序列」（各锁 HEAD）结构相区分；§4.5/§4.6 查重实锤 077/078 **实施证据早已在账**（契约 `aihub-v1.yaml` L3011 内容代理、L3293 previews、L5056—5072 splits 分量、V44 号位与 079 顺延 V45+、`ArtifactContentPanel`/`PreviewPanel` 消费对齐、favorite 零命中）——**零重复立案风险**，欠账仅在 §3/§4 Wave 出生声明未同步。开局探针＝HEAD `42b0dfa`、工作树干净。
+- **(t1) 授权链与实施链定装（本窗核心实锤）**：①`TASK-P0BR-077.md` L4 `status: READY`、L5 `implementationAuthorized: true`、L105 `approvedBy: User`、L106 `approvedAt: 2026-10-10T06:30:00Z`；`TASK-P0BR-078.md` L4/L5/L102/L103 同构——**077/078 两卡系人类批准，G1/G5 实施属合法授权面**（§4.5 提请批准 ② 中 077/078 部分已被人类处置）。②实施入库＝10-13 批次：`be6c75d`（后端 V44 `split_stats`＋`PreviewController`/`PreviewJobHandler`＋契约，16:20）→`fae0851`（前端 `ArtifactContentPanel`/`PreviewPanel`/`AssetDetailPage` 接线＋e2e，16:24）→`c1aecec`（077~081 卡与证据入册）。③`EVD-P0BR-077-001.yaml` L15 `status: PASS`＋L265—268 `recordedBy: AxeXie`/`reviewedBy: null`/`accepted: false`（DEC-009 注记）；`EVD-P0BR-078-001.yaml` L14/L269—272 同构（另含「enumeration 缺口待裁定」注）。⇒ 精确三态＝**授权成立→实施入库→E4 待验收＝IMPLEMENTED_UNVERIFIED（与 §4.3 L140—141 068 同型）**。④`TASK-P0BR-079/080/081` 三卡复验全 `DRAFT`＋`implementationAuthorized: false`＝G3 独立订阅/G4 收藏后续面开放定性正确。
+- **(t2) G2 归因更正（对上窗预告叙事的自纠）**：G2（图片预览渲染）系 `TASK-P0BR-068` 闭合且 §4.3 L137—141 早已收口在账（`PreviewController` 服务端代理＋契约 `renderPreviewArtifact`＋`PreviewPanel` blob/ObjectURL＋`preview-image.spec.ts`），**非 077/078 链**——078 实施仅令 Job note 指向 068 端点。§3 G2 原句「presigned 渲染端点在代码与契约中均不存在」＝09-24 出生方案语义；Wave β 条目 4 的 presigned 票据路线已被 §4.2 修正为服务端代理且经 068 落地，实际落地路径与出生方案不同，回填注记已载明。
+- **(t3) 人类动作波细化（观察窗口径修正）**：全仓提交 git 作者字段均 `xieyong|xieyong3@jezetek.cc`，无法人机分离。**10-13 ＝最近人类动作波**＝`b01b702`（gitignore）→`be6c75d`→`c1aecec`（077~081 卡与证据入册，079/080/081 DRAFT）→`fae0851`→`69b20fa`/`b593270`（前端下拉治理）六连发；10-14（§121 之后各窗）起仅 AI 落账。既往窗次「人类通道零动作」叙事**限定为「本 session 观察窗内零动作」**，不覆盖 10-13 批次。
+- **(t4) 回写面裁定与动作登记**：依据 plan 两段式结构（出生声明区无自锁时间戳→须随现势同步；快照节各锁 HEAD→历史记录不改写，沿 §144「不改写历史节叙事，由新账覆盖」原则），本轮回填面收窄为两处共 **16 处**：①§3 表 G1/G2/G3/G4/G5/G6/G7 七行原句保留＋「（§146 复验回填：…）」注记（沿 G8 行 §144 样式；G4 行含 V44→V45+ 纯事实修正、G5 行含「要求确认」→DEC-015 ACCEPTED 过期措辞修正）；②§4 Wave 条目 1/3/4（含卡号建议作废注）/5/6（含卡号建议作废注）/7/8 共九注入点（沿条目 2 §144 样式）。**不回写**＝§4.1 L103、§4.2—§4.7、§4.3 任务清单表、§144—§145 节内文——均为带时间戳历史快照，其「G1/G5 仍开放」等语句在各自时点正确、由本节覆盖。
+- **(t5) goal 判定、结论与偏差**：G1/G5/G2 之闭合属**人类批准流内实施**（批准 10-10→入库 10-13），AI 本轮＝纯文档同步（Wave α「文档同步」直接范围，§5 明文）＋零产品面触碰；G3/G4 及 079/080/081 批准、077/078/068 的 E4 `review.accepted` 置位、E5 演练均属人类动作面——**零新候选开号**，活池 75＝(1)—(81) 持平（**连续十一窗零产新**——第十一次信号；(r5)「零产新≠零动作」框架下本轮为最大规模回填动作＝16 处）。§3 表复验自此收口：开放差距表现势定性＝G3（独立订阅）/G4（收藏）/G9（产品决策门）/G10（人类验收）开放，G1/G2/G5 实施入库待 E4，G6/G7/G8 闭合。下轮候选＝出生声明区（§1 头注/§2/§3/§4）与 §4.1—§4.7 快照序列的对现势覆盖已扫过，剩余可判新面＝§4.8 型「10-14 现势总快照」增补是否必要属裁量（16 处回填后出生区已自洽）；主路径仍为人类验收流（W1—W6 并案＋`review.accepted` 置位＋079/080/081 批准裁定）落地后的回写复验对撞轮。偏差与 unproven：① 077/078 实施面为本窗 Grep/Read 账面证据（卡头、EVD、契约行号、git show 文件清单），未运行后端/前端测试套件复核 `EVD` 内 PASS 断言之可重放性；② `accepted: false` 之验证权威置位时间不可预测；③ 平台外人类决策盲区沿 §138 (l4)③；④ 无批准人。AI 产品面零触碰；文档面回填 16 处＋本节新增。
 
 ## 5. 本轮实施范围声明
 
