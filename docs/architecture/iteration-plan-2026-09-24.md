@@ -4135,6 +4135,24 @@ L76/85/96/113 使用**裸字面量** `requirePermission(…, "asset:read")` 而�
 - **(r4) 文档同步动作（Wave α 直接范围）**：①L50—51 G8 句回填为「135 = 135 端点键行、注释提及 0、`be6c75d` 漂移归因」，保留「无孤儿注解」实为真之结论并注 §144；②L14「最新 V43」→「最新 V44」并注取代链；③L67（§4 Wave α 任务条目）「135/133 对账」加注「§144 复验：现势 135/135，旧分解式失实已回填」——旧数在任务条目中系实施输入，加注防误导。三处均属 plan 自身文档同步，不改写历史节叙事（§4.1 未宣布 G8 闭合＝其口径本身无误，仅 L50—51 声明过期），零产品面触碰。
 - **(r5) goal 判定、结论与偏差**：本节＝plan 声明面复验＋三处合规回填，**零新候选开号**（失实系账面过期形态、且 plan §5 明文授权 AI 直接同步＝修复即处置，无遗留差集），活池 75＝(1)—(81) 持平（**连续九窗零产新**——判新面穷尽信号第九次增强，然本轮证明「零产新≠零动作」：自宣声明的现势复验与 Wave α 文档同步仍是 AI 合法可持续面）。R1 差异检查面：G8 两子项一真一过期，过期部分已闭环；「AI 合法动作集＝空集」叙事按此**细化**＝plan 自身 DoD 文档同步面（Wave α 授权）在空集之外。R3 实施面：Wave β+ 维持禁自批（G1/G2/G4/G5/G9/G10 需契约/迁移/产品决策先行）。下轮候选＝头注与 §2/§3 其余自宣「已闭合/已修正」语句的逐项现势复验（同族扫描）；主路径仍为人类 W1—W6 并案裁落地后的回写复验对撞轮。偏差与 unproven：① k144b 方法键计数限 4 空格缩进形态，若契约存在更深缩进或行内多法键则 methodKeys 计数低估（与 opIdKEY 相等系双探针同文件交叉一致，风险低）；② 133→135 归因基于契约文件单路径 `git show` 计数，未逐 commit diff 展开 2 端点具体路径名（L416 已独立佐证 135 总数）；③ 平台外人类决策盲区沿 §138 (l4)③；④ 无批准人。AI 未改 Task 卡/EVD/产品码/契约/CI/validator——plan 文档三处回填系 §5 Wave α 直接范围动作。
 
+### 145. §2「已闭合项」声明族逐项现势复验轮（11 行证据指针全量机械核验）：B1/B2-B6/B3/B4/B7/F1-F6/D1/D2/D3/D4/D6 全部成立——零过期、零新候选（活池 75 持平）——2026-10-14，取证基准 HEAD `e96dec8`
+
+- **(s0) 面选择与查重**：沿 §144 (r5) 预告「自宣语句族扫描」。§2 表（L19—33）11 行「已闭合项（本轮复核实证）」系 09-24 出生轮声明，从未被任何后续节逐项现势复验（§4.1 只宣布 G3/G7/G6 闭合、L137 收 G2、§144 收 G8＝Wave α 声明面，均不覆盖 §2 表）；全库 `G8`/§2 族无处置账→判新成立。本轮＝纯取证窗（无失实→无回填）。开局探针＝HEAD `e96dec8`、工作树仅 build-logs 物证、人类通道零动作。取证方法吸取 §144 教训：跨模块符号探针一律先 Glob 定真文件再 Grep（`asset\interfaces` 包路径不存在的错探针已回收，实径＝`com.aihub.asset.api`／`com.aihub.version.infrastructure`／`com.aihub.transfer.application`）。
+- **(s1) 逐行核验结果（11/11 成立）**：
+  - **B7（OpenAPI 虚标）成立**：`x-implementation-status` 计数＝`aihub-agent-v1.yaml` 9 ＋ `aihub-v1.yaml` 135 ＝ **144 全量**，且两份契约该字段枚举值全部为 `implemented-unverified`——声明与现势逐字一致。
+  - **B1 成立（符号面）**：`PreviewJobHandler.java` L449 `fetchFromStorage` 定义＋L94 调用点在位（「SDK 直读 dvc-cache 非 presigned」子句未展开实现体＝偏差①）。
+  - **B2/B6 成立**：`AssetCatalogController.searchDatasets` L62（`GET /api/v1/datasets`，L71—74 `taskCodes/modalityCodes/formatCodes/languageCodes` 四维多值参数实锤）；`AssetSearchDao.java` `jsonb_array_elements_text`/`appendJsonArrayContains` 过滤实锤（L130—137 facet、L195—197 四维谓词）；`V6__taxonomy_dictionary.sql`、`V35__dataset_dict_seed.sql` Glob 实锤。
+  - **B3 成立**：`UploadApplicationService.completeSession` L187—191 空 files 抛 `ValidationException(COMMON_INVALID_ARGUMENT)`（→400 映射沿错误目录）；「占位逻辑不存在」负陈述＝全文件 `placeholder/占位` 0 命中。
+  - **B4 成立**：`AssetController` L207 `@DeleteMapping("/{assetId}/relations/{relationId}")` 在位（L205 注记声明审计保留；审计写出内部未深读＝偏差①）。
+  - **F1—F6/D5(大部) 成立**：`AssetDetailPage.tsx` `buildArtifactTree` L87 定义＋L472 消费、`getDvcConfig` L262、`createDraftVersion` L267；`PreviewPanel` **恰两处挂载**（`AssetDetailPage` L499＋`VersionDetailPage` L216）＝「双挂载」逐字成立；`getAssetFacets` 消费于 `AssetsPage` L116；`lockThread` 定义于 `assets/api.ts` L207。
+  - **D1/#13 成立**：`UploadPage.tsx` L101 `new XMLHttpRequest`＋L102 `open('PUT')`＋L110 ETag 响应头读取＋L273/L299/L314 分片 ETag 续传面＋L544 `upload.resume` i18n key（断点恢复）在位。
+  - **D2 成立**：`version/api.ts` L66 `listPublishRequests` 定义＋`ReviewPage.tsx` L32/L123 真实消费。
+  - **D3 成立**：`frontend/src` Tailwind 类形态（`className` 内 `flex|grid|px-4|py-2|text-sm|bg-white|rounded`）全库 0 命中；`tailwind.config.*` 无文件——「无 Tailwind 残留」负陈述成立。
+  - **D4 成立（补验路由面）**：`navigation.ts` `NAV_ITEMS` 含 `/review` L25、`/upload` L26、`/admin/*` 19 子项 L33—51；`navigation.test.ts` 上窗 Glob 实锤——回归守护声明成立。
+  - **D6(大部) 成立**：`AccessPage`/`NotFoundPage`/`RouteGuard` 三文件均 `import { useTranslation }`（残余面归 G7，G7 闭合已在 §4.1 在账）。
+- **(s2) 定性与回填裁定**：§2 表 11 行证据指针**全部可达且符号级成立**——与 §144 G8 型（数值声明失实）不同，§2 各行系「证据指针」形态，指针目标文件/符号/迁移/测试均未漂移，**无需回填**。头注「本轮复核」时间戳（09-24）语义上老化属自然（本节即其现势复证记录），非账面失实。
+- **(s3) goal 判定、结论与偏差**：零新候选开号（复验全绿＝无差集可立案），活池 75＝(1)—(81) 持平（**连续十窗零产新**——第十次信号；(r5) 框架「零产新≠零动作」继续成立：本轮完成 §2 族收口，声明族复验面自此＝§1 头注/§2/§4 Wave α 均已扫过）。下轮候选＝§3「仍开放差距」表逐行现势复验——G3/G6/G7/G2/G8 已闭合但 §3 原表若仍列其为「开放」＝表体过期候选（§4.1 系增补式未回写 §3，若实锤则属 Wave α 回填面）。主路径仍为人类 W1—W6 并案裁落地后的回写复验对撞轮。偏差与 unproven：① 本轮为符号/文件级机械核验，未展开实现体语义（B1 dvc-cache 直读细节、B4 审计写出、F 族 8-Tab 逐项枚举未复核）；② 前端断言正确性未运行测试套件（vitest 未跑，仅静态在位证据）；③ 平台外人类决策盲区沿 §138 (l4)③；④ 无批准人。AI 零产品面触碰、零回填（无失实可修）。
+
 ## 5. 本轮实施范围声明
 
 按用户目标「整理成迭代计划进行实施」：本文档即迭代计划产出。
