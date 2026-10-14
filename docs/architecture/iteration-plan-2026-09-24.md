@@ -11,7 +11,7 @@
 
 对 2026-07-12（B1-B7/F1-F8/E 系列）、2026-07-30/31（G0-G3 分级）、2026-09-21（14 项范式 + D1-D6）
 三份差距文档中的全部条目，逐项以当前 HEAD 代码、契约 `contracts/openapi/aihub-v1.yaml`、
-Flyway 迁移（最新 V43）重新取证。**旧文档大量条目已在 Wave S-Z、A-R 及 09-21 之后的 commit 中闭合**，
+Flyway 迁移（最新 V44；原账面 V43 已被 `be6c75d` 2026-10-13 入库的 `V44__preview_split_stats.sql` 取代，§144 复验回填）重新取证。**旧文档大量条目已在 Wave S-Z、A-R 及 09-21 之后的 commit 中闭合**，
 不得再作为实施输入；其中 `2026-07-31.md` L66「Parquet 为占位实现」已与现行
 `ParquetPreviewReader` 真实解析代码矛盾（属文档滞后，见 §4-G8）。
 `2026-07-30/31.md` 引用的 `.trae/specs/gap-analysis-code-vs-design/gap-list.md` 已不存在。
@@ -48,7 +48,8 @@ Flyway 迁移（最新 V43）重新取证。**旧文档大量条目已在 Wave S
 - **G7 工程小项**：`publishVersion`（`features/version/api.ts`）死代码；
   `useDocumentTitle` BASE_TITLE 硬编码；`client.ts` 网络错误兜底中文；孤儿 i18n 键 `access.tokensComingSoon`。
 - **G8 文档对账**：`implementation-status-2026-07-31.md` L66 Parquet 描述过期（已修正）；
-  `aihub-v1.yaml` 注解数 135 vs 操作数 133 已对账：135 = 133 个端点级注解 + 文件头 2 处注释提及，无孤儿注解。
+  `aihub-v1.yaml` 注解数 135 与操作数已对账（§144 复验回填：原「135 = 133 个端点级注解 + 文件头 2 处注释提及」
+  分解式失实——现势 135 = 135 个端点键行（`be6c75d` 10-13 新增 2 端点未同步本句），全文件注释提及 operationId 0 处，无孤儿注解）。
 - **G9 目标态缺位（需产品决策，非代码差距）**：门户首页 #1、组织/用户主页 #9、全局搜索 #10、
   文档中心 #11、`aih` CLI（REQ-DST-CLI-001）、创空间 #8（建议正式声明非目标）。
   page-catalog 无对应 PAGE-* 条目，按门禁须先补 REQ/PAGE/ADR。
@@ -63,7 +64,7 @@ Flyway 迁移（最新 V43）重新取证。**旧文档大量条目已在 Wave S
 
 ### Wave α — 工程收尾（无契约/迁移，风险最低）
 1. G7 全部小项：删 `publishVersion` 死代码（确认无调用方后）、i18n 残余三处、孤儿键清理。
-2. G8 文档对账：修正 07-31 快照 Parquet 描述、OpenAPI 注解 135/133 对账。
+2. G8 文档对账：修正 07-31 快照 Parquet 描述、OpenAPI 注解 135/133 对账（§144 复验：现势 135/135，旧分解式失实已回填）。
 - 建议 Task：并入既有 P1/P4 卡片的 remediation 口径，或新开 `TASK-P1-019`。
 
 ### Wave β — 获取体验（契约先行）
@@ -4124,6 +4125,15 @@ L76/85/96/113 使用**裸字面量** `requirePermission(…, "asset:read")` 而�
 - **(q1) ELIDED 17 行机械展开（行级口径；§142 的 12＝唯一化去重后计数）**：逐行按「根目录内 basename 递归匹配」判 UNIQUE/MULTI/ZERO/NOTAIL/NONPATH 五态。结果：**NONPATH 5**（P0BR-023/051/063/078、P3010 各一条 `SELECT …`/`INSERT …` SQL 与查询输出自述行——本就不以目录根开头、从未进入 271 核面＝(p2) 分桶划界正确性获行级复证）＋**UNIQUE 7**（P0BR-067 `IdentityResponses.java`/`AuthControllerTest.java`、P0BR-068 `MinioConfiguration 族`/`PreviewApplicationService`/`PreviewController 族`、P0BR-071 `Asset.java`/`MyBatisAssetRepository.java`——basename 仓库内唯一命中，省略记号无歧义）＋**ZERO 2 / NOTAIL 3**（P0BR-067 `CurrentPrincipalView`/`AuthenticationApplicationService`、P0BR-068 `ErrorCode.java`/`PreviewApplicationServiceRenderTest.java` 族、P0BR-071 `AssetApplicationServiceTest`/`AssetTest`——启发式 tail 截断/Filter 匹配伪失败）。
 - **(q2) 伪失败五件逐案直查＝全部实存，真悬空 0**：Glob 实锤 `backend/src/main/java/com/aihub/shared/error/ErrorCode.java`、`backend/src/test/java/com/aihub/version/application/PreviewApplicationServiceRenderTest.java`（另在盘 ContentTest/StatsTest/PreviewJobHandlerTest/PreviewPropertiesTest 同族齐备）、`identity/application/CurrentPrincipalView.java`、`AuthenticationApplicationService.java`、`asset/application/AssetApplicationServiceTest.java`、`asset/domain/AssetTest.java`。⇒ 路径型 ELIDED 12 行（UNIQUE 7＋伪失败 5）**全部落真实文件、零悬空**；且省略记号型指针按构造不声明包路径，故 §142 偏差③所忧「类名对但包错」在 ELIDED 面**结构上不可能发生**，而全路径声明面早已被 §142 Test-Path 271 条穷尽核验（真包错即 MISSING，全集仅 JobClaim 一例＝在账）——偏差③经此两面合围**销账**；偏差①的误差方向恰为 ELIDED/截断侧，本节逐案归零＝**销账**（132-IGNORED/123-OK/3-MISSING 主结论不受影响且获增强：MISSING 分母中伪失败已排除）。
 - **(q3) goal 判定、结论与偏差**：本节＝§142 残差收口（复证面），**零新候选开号**，活池 75＝(1)—(81) 持平（**连续八窗零产新**——判新面穷尽信号第八次增强；§142 遗留两笔可机械兑现偏差 ①③ 本节全部销账，(p3) 剩余偏差 ②内容真值深读（低收益裁量不做）④平台外盲区⑤无批准人均非 AI 可兑现面）。R1 差异检查面：ELIDED 展开结果与 §142 账面 100% 相容、零矛盾＝账面自洽性第八次复证；evidence 域「结构＋可达性」可机械核验面至此**全部穷尽**（三桶 130／三态 271／残差 17 行三级收口完毕）。R3 实施面不变（AI 合法动作集空集，人类通道零动作）。下轮主路径不变＝人类 W1—W6 并案裁落地后的回写复验对撞轮。偏差与 unproven：① basename 唯一性按全仓库文件面判（未限 src 根），跨模块同名类理论可致 UNIQUE 误判——本域五模块目录树实测未现同名碰撞，风险极低；② 未对 123-OK 指针做内容真值深读（沿 §142 ② 裁量）；③ 平台外人类决策盲区沿 §138 (l4)③；④ 无批准人。AI 未改 Task 卡/EVD/产品码/契约/CI/validator。
+
+### 144. plan 自身 Wave α 声明面复验轮（G8 文档对账声明×逐项实测）：子项一 Parquet 已修正声明成立；子项二「135 = 133 端点 + 2 注释」分解式实锤失实（现势 135=135 端点、注释 0、133→135 漂移归因 `be6c75d`）＋头注「最新 V43」过期（磁盘/HEAD 均 V44）——三处文档同步按 §5 Wave α 直接范围原位回填＝§136 以来首个非纯取证窗（零新候选，活池 75 持平）——2026-10-14，取证基准 HEAD `c186d9b`
+
+- **(r0) 面选择、查重与红线**：evidence 域三级收口（§142/§143）后转向 plan 自身 §4 Wave α／§5 范围声明的现势复验。三候选查重：①EVD↔TASK 回链＝L2962 R-5 基线失联簇在账→关；②契约 lint/redocly＝§135 L4031 终局处置在账→关；③G8 声明复验——L50—51 宣称「已修正/已对账」但 §4.1（L97—103）复核增补只宣布 G3/G7/G6 闭合、G8 从未被任何后续节复验过＝账面自宣未复核面，判新成立（`G8` 全库命中仅 L16/L50/L66/L3926/L4131，无处置账）。红线裁定：plan §5 L4131 明文「G7/G8 属 DoD『无 placeholder / 文档同步』**直接范围**」＝Wave α 内 AI 合法实施面（DEC-009 禁区为产品码/契约/Task 卡/EVD/CI/validator，不含 plan 文档自身同步）；故本轮含三处原位回填（L14、L50—51、L67），系 §136 以来首个非纯取证窗。开局探针＝HEAD `c186d9b`、工作树仅 build-logs 物证、人类通道零动作（提交链 …→86eed3c→c186d9b 全 AI）。
+- **(r1) G8 子项一（Parquet）复验＝成立**：`implementation-status-2026-07-31.md` L66 现文含「Parquet 预览在 Wave T（commits 3608e96..b15a309）后改为 `ParquetPreviewReader` 真实解析（含 schema-only 回退），本行旧描述已按 2026-09-24 复核修正」——「已修正」声明与快照现势一致，无需动作。
+- **(r2) G8 子项二（135/133 对账）复验＝分解式失实，归因链定装**：k144a 现势扫 `contracts/openapi/aihub-v1.yaml`＝RAW 135／键行 135／注释行 **0**（「文件头 2 处注释提及」在现势文件上不存在）；k144b 定装＝paths 内 operationId 135、paths 外 0、HTTP 方法键（4 空格缩进）135、唯一 operationId 值 135、重复 0＝**无孤儿注解成立，但「135 = 133 端点＋2 注释」的两个操作数全错**（端点 135、注释 0）。k144c 行级考古定位漂移时点：plan 出生 `08c25af`（09-24）＝133/133/0；`178ee6b`（09-24）＝133；`e77d0d2`（09-30，P0BR-071）＝134；`be6c75d`（**10-13**，P0BR-077/078 `/content`+`splits` 两端点）＝**135**；HEAD＝135。⇒ 定性＝**账面过期**而非出生即失实：L51 书写时点（09-24）分解式右值应为 133=133+0（其「2 处注释提及」彼时亦不存在，该半句出生即失实），09-30/10-13 两笔契约演进后「133 端点」半句亦过期。旁证：backend Java `@Operation` 全库 0 命中（「注解」非 springdoc 语义，即 YAML operationId 键）；契约文件内无「135/133」自述行（该账仅存 plan 侧）。在账相容性：L416（§6 五方对账）独立交叉验证早已实测「operationId 数 **135**」＋L3820「现数 44」＝plan 后账与实测一致，唯 L51/L14 两处早期声明未同步。
+- **(r3) 头注 L14「最新 V43」复验＝过期＋回填**：Glob 实锤 `backend/src/main/resources/db/migration/` V43 之上另有 `V44__preview_split_stats.sql`（受控件，`be6c75d` 10-13 入库；§9 L196/L263、§113 (a3)「43 A 对 44 现数」、L3441/L3660 均早已在账 V44 实存），L14 系 §124 族「出生对、现势过期」第三例（同 L51 型）→ 原位回填。
+- **(r4) 文档同步动作（Wave α 直接范围）**：①L50—51 G8 句回填为「135 = 135 端点键行、注释提及 0、`be6c75d` 漂移归因」，保留「无孤儿注解」实为真之结论并注 §144；②L14「最新 V43」→「最新 V44」并注取代链；③L67（§4 Wave α 任务条目）「135/133 对账」加注「§144 复验：现势 135/135，旧分解式失实已回填」——旧数在任务条目中系实施输入，加注防误导。三处均属 plan 自身文档同步，不改写历史节叙事（§4.1 未宣布 G8 闭合＝其口径本身无误，仅 L50—51 声明过期），零产品面触碰。
+- **(r5) goal 判定、结论与偏差**：本节＝plan 声明面复验＋三处合规回填，**零新候选开号**（失实系账面过期形态、且 plan §5 明文授权 AI 直接同步＝修复即处置，无遗留差集），活池 75＝(1)—(81) 持平（**连续九窗零产新**——判新面穷尽信号第九次增强，然本轮证明「零产新≠零动作」：自宣声明的现势复验与 Wave α 文档同步仍是 AI 合法可持续面）。R1 差异检查面：G8 两子项一真一过期，过期部分已闭环；「AI 合法动作集＝空集」叙事按此**细化**＝plan 自身 DoD 文档同步面（Wave α 授权）在空集之外。R3 实施面：Wave β+ 维持禁自批（G1/G2/G4/G5/G9/G10 需契约/迁移/产品决策先行）。下轮候选＝头注与 §2/§3 其余自宣「已闭合/已修正」语句的逐项现势复验（同族扫描）；主路径仍为人类 W1—W6 并案裁落地后的回写复验对撞轮。偏差与 unproven：① k144b 方法键计数限 4 空格缩进形态，若契约存在更深缩进或行内多法键则 methodKeys 计数低估（与 opIdKEY 相等系双探针同文件交叉一致，风险低）；② 133→135 归因基于契约文件单路径 `git show` 计数，未逐 commit diff 展开 2 端点具体路径名（L416 已独立佐证 135 总数）；③ 平台外人类决策盲区沿 §138 (l4)③；④ 无批准人。AI 未改 Task 卡/EVD/产品码/契约/CI/validator——plan 文档三处回填系 §5 Wave α 直接范围动作。
 
 ## 5. 本轮实施范围声明
 
