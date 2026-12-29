@@ -35,6 +35,40 @@ public class AiGovernanceRepository {
                 """, wid, jt, jt, st, st, kw, kwLike, kwLike, kwLike);
     }
 
+    public long countJobs(long wid, String jt, String st, String kw, String kwLike) {
+        Long n = db.queryForObject("""
+                SELECT count(*) FROM ai_governance_job j
+                WHERE j.workspace_id = ?
+                  AND (? = '' OR j.job_type = ?)
+                  AND (? = '' OR j.state = ?)
+                  AND (? = '' OR lower(j.name) LIKE ? OR lower(j.code) LIKE ? OR lower(j.description) LIKE ?)
+                """, Long.class, wid, jt, jt, st, st, kw, kwLike, kwLike, kwLike);
+        return n == null ? 0L : n;
+    }
+
+    public List<Map<String, Object>> listJobsPaged(long wid, String jt, String st, String kw, String kwLike, int limit, int offset) {
+        return db.queryForList("""
+                SELECT j.*, u.display_name AS creator_name,
+                       td.slug AS target_slug, tr.number AS target_version, tr.state AS target_state,
+                       sk.name AS skill_name, sk.code AS skill_code,
+                       mm.name AS master_model_name, mm.code AS master_model_code,
+                       mv.version AS master_model_version
+                FROM ai_governance_job j
+                JOIN app_user u ON u.id = j.created_by
+                LEFT JOIN dataset td ON td.id = j.target_dataset_id
+                LEFT JOIN revision tr ON tr.id = j.target_revision_id
+                LEFT JOIN ai_governance_skill sk ON sk.id = j.skill_id
+                LEFT JOIN master_data_model mm ON mm.id = j.master_model_id
+                LEFT JOIN master_data_model_version mv ON mv.id = j.master_model_version_id
+                WHERE j.workspace_id = ?
+                  AND (? = '' OR j.job_type = ?)
+                  AND (? = '' OR j.state = ?)
+                  AND (? = '' OR lower(j.name) LIKE ? OR lower(j.code) LIKE ? OR lower(j.description) LIKE ?)
+                ORDER BY j.created_at DESC
+                LIMIT ? OFFSET ?
+                """, wid, jt, jt, st, st, kw, kwLike, kwLike, kwLike, limit, offset);
+    }
+
     public Map<String, Object> findJobDetail(UUID jobId, long wid) {
         return db.queryForMap("""
                 SELECT j.*, u.display_name AS creator_name,

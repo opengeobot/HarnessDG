@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useState } from 'react'
 import { Download, Plus, Upload } from 'lucide-react'
-import { api, date } from './api'
-import { Modal } from './shared'
+import { api, date, PageResponse } from './api'
+import { Modal, Pagination, useClientPagination } from './shared'
 
 type DictSummary = {
   id: number
@@ -56,35 +56,88 @@ export function DictionaryPage({
   canManage: boolean
 }) {
   const [dicts, setDicts] = useState<DictSummary[]>([])
+  const [dictsTotal, setDictsTotal] = useState(0)
+  const [dictPage, setDictPage] = useState(1)
+  const [dictPageSize, setDictPageSize] = useState(10)
   const [q, setQ] = useState('')
+  const [debouncedQ, setDebouncedQ] = useState('')
   const [selectedId, setSelectedId] = useState<number>()
   const [createOpen, setCreateOpen] = useState(false)
   const [mode, setMode] = useState<'dicts' | 'fields' | 'schemas'>('dicts')
   const [fields, setFields] = useState<Record<string, unknown>[]>([])
+  const [allFields, setAllFields] = useState<Record<string, unknown>[]>([])
+  const [fieldsTotal, setFieldsTotal] = useState(0)
+  const [fieldPage, setFieldPage] = useState(1)
+  const [fieldPageSize, setFieldPageSize] = useState(10)
   const [schemas, setSchemas] = useState<Record<string, unknown>[]>([])
+  const [schemasTotal, setSchemasTotal] = useState(0)
+  const [schemaPage, setSchemaPage] = useState(1)
+  const [schemaPageSize, setSchemaPageSize] = useState(10)
+  const [allDicts, setAllDicts] = useState<DictSummary[]>([])
   const [error, setError] = useState('')
   const [fieldModal, setFieldModal] = useState(false)
   const [schemaModal, setSchemaModal] = useState(false)
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedQ(q.trim())
+      setDictPage(1)
+    }, 200)
+    return () => clearTimeout(t)
+  }, [q])
 
   async function loadAll() {
     setError('')
     try {
       const [dl, fl, sl] = await Promise.all([
-        api<DictSummary[]>(`/workspaces/${workspaceId}/dictionaries?q=${encodeURIComponent(q)}`),
-        api<Record<string, unknown>[]>(`/workspaces/${workspaceId}/fields`),
-        api<Record<string, unknown>[]>(`/workspaces/${workspaceId}/schemas`),
+        api<PageResponse<DictSummary>>(
+          `/workspaces/${workspaceId}/dictionaries?q=${encodeURIComponent(debouncedQ)}&page=${dictPage}&page_size=${dictPageSize}`,
+        ),
+        api<PageResponse<Record<string, unknown>>>(
+          `/workspaces/${workspaceId}/fields?page=${fieldPage}&page_size=${fieldPageSize}`,
+        ),
+        api<PageResponse<Record<string, unknown>>>(
+          `/workspaces/${workspaceId}/schemas?page=${schemaPage}&page_size=${schemaPageSize}`,
+        ),
       ])
-      setDicts(dl)
-      setFields(fl)
-      setSchemas(sl)
+      setDicts(dl.items)
+      setDictsTotal(dl.total)
+      setFields(fl.items)
+      setFieldsTotal(fl.total)
+      setSchemas(sl.items)
+      setSchemasTotal(sl.total)
     } catch (e) {
       setError((e as Error).message)
     }
   }
 
   useEffect(() => {
+    setDictPage(1)
+    setFieldPage(1)
+    setSchemaPage(1)
+  }, [workspaceId])
+
+  useEffect(() => {
     loadAll()
-  }, [workspaceId, q])
+  }, [workspaceId, debouncedQ, dictPage, dictPageSize, fieldPage, fieldPageSize, schemaPage, schemaPageSize])
+
+  async function openFieldModal() {
+    try {
+      setAllDicts(await api<DictSummary[]>(`/workspaces/${workspaceId}/dictionaries`))
+    } catch {
+      setAllDicts(dicts)
+    }
+    setFieldModal(true)
+  }
+
+  async function openSchemaModal() {
+    try {
+      setAllFields(await api<Record<string, unknown>[]>(`/workspaces/${workspaceId}/fields`))
+    } catch {
+      setAllFields(fields)
+    }
+    setSchemaModal(true)
+  }
 
   if (selectedId) {
     return (
@@ -114,12 +167,12 @@ export function DictionaryPage({
             </button>
           )}
           {canManage && mode === 'fields' && (
-            <button className="primary" onClick={() => setFieldModal(true)}>
+            <button className="primary" onClick={openFieldModal}>
               <Plus size={16} /> 新建字段
             </button>
           )}
           {canManage && mode === 'schemas' && (
-            <button className="primary" onClick={() => setSchemaModal(true)}>
+            <button className="primary" onClick={openSchemaModal}>
               <Plus size={16} /> 新建模板
             </button>
           )}
@@ -128,13 +181,13 @@ export function DictionaryPage({
 
       <nav className="tabs">
         <button className={mode === 'dicts' ? 'active' : ''} onClick={() => setMode('dicts')}>
-          业务字典 <span>{dicts.length}</span>
+          业务字典 <span>{dictsTotal}</span>
         </button>
         <button className={mode === 'fields' ? 'active' : ''} onClick={() => setMode('fields')}>
-          字段定义 <span>{fields.length}</span>
+          字段定义 <span>{fieldsTotal}</span>
         </button>
         <button className={mode === 'schemas' ? 'active' : ''} onClick={() => setMode('schemas')}>
-          数据集模板 <span>{schemas.length}</span>
+          数据集模板 <span>{schemasTotal}</span>
         </button>
       </nav>
 
@@ -183,7 +236,20 @@ export function DictionaryPage({
                 </tbody>
               </table>
             </div>
-            {!dicts.length && <div className="blank">暂无数据字典</div>}
+            {dicts.length ? (
+              <Pagination
+                page={dictPage}
+                pageSize={dictPageSize}
+                total={dictsTotal}
+                unit="个字典"
+                onChange={(nextPage, nextSize) => {
+                  setDictPage(nextSize !== dictPageSize ? 1 : nextPage)
+                  setDictPageSize(nextSize)
+                }}
+              />
+            ) : (
+              <div className="blank">暂无数据字典</div>
+            )}
           </section>
         </>
       )}
@@ -224,7 +290,20 @@ export function DictionaryPage({
               </tbody>
             </table>
           </div>
-          {!fields.length && <div className="blank">暂无字段定义</div>}
+          {fields.length ? (
+            <Pagination
+              page={fieldPage}
+              pageSize={fieldPageSize}
+              total={fieldsTotal}
+              unit="个字段"
+              onChange={(nextPage, nextSize) => {
+                setFieldPage(nextSize !== fieldPageSize ? 1 : nextPage)
+                setFieldPageSize(nextSize)
+              }}
+            />
+          ) : (
+            <div className="blank">暂无字段定义</div>
+          )}
         </section>
       )}
 
@@ -275,7 +354,20 @@ export function DictionaryPage({
               </tbody>
             </table>
           </div>
-          {!schemas.length && <div className="blank">暂无数据集模板</div>}
+          {schemas.length ? (
+            <Pagination
+              page={schemaPage}
+              pageSize={schemaPageSize}
+              total={schemasTotal}
+              unit="个模板"
+              onChange={(nextPage, nextSize) => {
+                setSchemaPage(nextSize !== schemaPageSize ? 1 : nextPage)
+                setSchemaPageSize(nextSize)
+              }}
+            />
+          ) : (
+            <div className="blank">暂无数据集模板</div>
+          )}
         </section>
       )}
 
@@ -292,7 +384,7 @@ export function DictionaryPage({
       {fieldModal && (
         <CreateFieldModal
           workspaceId={workspaceId}
-          dicts={dicts}
+          dicts={allDicts.length ? allDicts : dicts}
           close={() => setFieldModal(false)}
           saved={() => {
             setFieldModal(false)
@@ -303,7 +395,7 @@ export function DictionaryPage({
       {schemaModal && (
         <CreateSchemaModal
           workspaceId={workspaceId}
-          fields={fields}
+          fields={allFields.length ? allFields : fields}
           close={() => setSchemaModal(false)}
           saved={() => {
             setSchemaModal(false)
@@ -339,6 +431,15 @@ function DictionaryDetail({
   const [publishOpen, setPublishOpen] = useState(false)
   const [publishNote, setPublishNote] = useState('')
   const [importOpen, setImportOpen] = useState(false)
+  const [itemSearch, setItemSearch] = useState('')
+  const filteredItems = (impact?.items || []).filter((item) => {
+    const kw = itemSearch.trim().toLowerCase()
+    if (!kw) return true
+    return [item.code, item.label, item.aliases, item.parent_code].join(' ').toLowerCase().includes(kw)
+  })
+  const itemPager = useClientPagination(filteredItems, 15)
+  const verPager = useClientPagination(info?.versions || [], 10)
+  const fieldPager = useClientPagination(info?.referencing_fields || [], 10)
 
   async function load(vid?: number) {
     setError('')
@@ -453,6 +554,20 @@ function DictionaryDetail({
 
       {tab === 'items' && (
         <section className="card">
+          <div className="cardHead">
+            <input
+              type="search"
+              aria-label="筛选字典项"
+              placeholder="搜索代码、显示名称或别名"
+              value={itemSearch}
+              onChange={(e) => {
+                setItemSearch(e.target.value)
+                itemPager.setPage(1)
+              }}
+              style={{ maxWidth: 280 }}
+            />
+            <span className="muted">共 {filteredItems.length} 项</span>
+          </div>
           <div className="scroll">
             <table>
               <thead>
@@ -466,7 +581,7 @@ function DictionaryDetail({
                 </tr>
               </thead>
               <tbody>
-                {impact.items.map((item) => (
+                {itemPager.pageItems.map((item) => (
                   <tr key={item.code}>
                     <td>
                       <code>{item.code}</code>
@@ -485,7 +600,11 @@ function DictionaryDetail({
               </tbody>
             </table>
           </div>
-          {!impact.items.length && <div className="blank">暂无字典项，可点击「导入 CSV」批量维护。</div>}
+          {filteredItems.length ? (
+            <Pagination page={itemPager.page} pageSize={itemPager.pageSize} total={itemPager.total} unit="项" pageSizeOptions={[15, 30, 50]} onChange={itemPager.onPageChange} />
+          ) : (
+            <div className="blank">{impact.items.length ? '未找到匹配字典项' : '暂无字典项，可点击「导入 CSV」批量维护。'}</div>
+          )}
         </section>
       )}
 
@@ -500,7 +619,7 @@ function DictionaryDetail({
                 </tr>
               </thead>
               <tbody>
-                {info.referencing_fields.map((f) => (
+                {fieldPager.pageItems.map((f) => (
                   <tr key={f.id}>
                     <td>
                       <code>{f.code}</code>
@@ -511,7 +630,11 @@ function DictionaryDetail({
               </tbody>
             </table>
           </div>
-          {!info.referencing_fields.length && <div className="blank">尚未绑定任何字段定义。</div>}
+          {info.referencing_fields.length ? (
+            <Pagination page={fieldPager.page} pageSize={fieldPager.pageSize} total={fieldPager.total} unit="个字段" onChange={fieldPager.onPageChange} />
+          ) : (
+            <div className="blank">尚未绑定任何字段定义。</div>
+          )}
         </section>
       )}
 
@@ -557,7 +680,7 @@ function DictionaryDetail({
                 </tr>
               </thead>
               <tbody>
-                {info.versions.map((v) => (
+                {verPager.pageItems.map((v) => (
                   <tr key={v.id}>
                     <td>v{v.version}</td>
                     <td>
@@ -573,6 +696,7 @@ function DictionaryDetail({
               </tbody>
             </table>
           </div>
+          <Pagination page={verPager.page} pageSize={verPager.pageSize} total={verPager.total} unit="个版本" onChange={verPager.onPageChange} />
         </section>
       )}
 

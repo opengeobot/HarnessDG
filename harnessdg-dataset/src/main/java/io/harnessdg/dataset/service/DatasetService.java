@@ -3,6 +3,7 @@ package io.harnessdg.dataset.service;
 import io.harnessdg.auth.service.AuthService;
 import io.harnessdg.common.exception.ApiError;
 import io.harnessdg.common.model.Card;
+import io.harnessdg.common.model.PageResult;
 import io.harnessdg.common.model.Principal;
 import io.harnessdg.common.service.AuditService;
 import io.harnessdg.common.service.LocalLakeStore;
@@ -54,6 +55,14 @@ public class DatasetService {
         return listDatasets(actor, wid, q, modality, state, sort, "", "", "", "");
     }
 
+    private String resolveOrder(String sort) {
+        return switch (sort == null ? "" : sort) {
+            case "title", "名称排序" -> "latest.title ASC, latest.dataset_id DESC";
+            case "rows", "行数最多" -> "latest.rows DESC, latest.updated_at DESC";
+            default -> "latest.updated_at DESC, latest.dataset_id DESC";
+        };
+    }
+
     public List<Map<String, Object>> listDatasets(Principal actor, long wid, String q, String modality, String state, String sort,
                                                   String category, String tag, String datasetKind, String masterDomain) {
         Set<String> roles = auth.requireWorkspaceMember(actor, wid);
@@ -61,11 +70,6 @@ public class DatasetService {
             return List.of();
         }
         boolean showWorking = canSeeDrafts(roles);
-        String order = switch (sort == null ? "" : sort) {
-            case "title", "名称排序" -> "latest.title ASC, latest.dataset_id DESC";
-            case "rows", "行数最多" -> "latest.rows DESC, latest.updated_at DESC";
-            default -> "latest.updated_at DESC, latest.dataset_id DESC";
-        };
         String kw = "%" + (q == null ? "" : q.strip().toLowerCase(Locale.ROOT)) + "%";
         return repo.listDatasets(
                 wid, showWorking, kw,
@@ -75,8 +79,38 @@ public class DatasetService {
                 tag == null ? "" : tag.strip().toLowerCase(Locale.ROOT),
                 datasetKind == null ? "" : datasetKind.strip().toUpperCase(Locale.ROOT),
                 masterDomain == null ? "" : masterDomain.strip(),
-                order
+                resolveOrder(sort)
         );
+    }
+
+    public Map<String, Object> listDatasetsPaged(Principal actor, long wid, String q, String modality, String state, String sort,
+                                                 String category, String tag, String datasetKind, String masterDomain,
+                                                 int page, int pageSize) {
+        Set<String> roles = auth.requireWorkspaceMember(actor, wid);
+        int safeSize = PageResult.clampPageSize(pageSize, 10, 100);
+        if (!canSeeDrafts(roles) && !roles.contains("reader")) {
+            var empty = PageResult.of(List.of(), 0L, 1, safeSize);
+            empty.put("counts", Map.of("ALL", 0L, "DRAFT", 0L, "REVIEW", 0L, "PUBLISHED", 0L, "ARCHIVED", 0L));
+            empty.put("facets", Map.of("tags", List.of()));
+            return empty;
+        }
+        boolean showWorking = canSeeDrafts(roles);
+        String kw = "%" + (q == null ? "" : q.strip().toLowerCase(Locale.ROOT)) + "%";
+        String mod = modality == null ? "" : modality.strip();
+        String st = state == null ? "" : state.strip();
+        String cat = category == null ? "" : category.strip();
+        String tg = tag == null ? "" : tag.strip().toLowerCase(Locale.ROOT);
+        String kind = datasetKind == null ? "" : datasetKind.strip().toUpperCase(Locale.ROOT);
+        String domain = masterDomain == null ? "" : masterDomain.strip();
+        long total = repo.countDatasets(wid, showWorking, kw, mod, st, cat, tg, kind, domain);
+        int totalPages = PageResult.totalPages(total, safeSize);
+        int safePage = Math.min(PageResult.clampPage(page), totalPages);
+        int offset = (safePage - 1) * safeSize;
+        var items = repo.listDatasetsPage(wid, showWorking, kw, mod, st, cat, tg, kind, domain, resolveOrder(sort), safeSize, offset);
+        var out = PageResult.of(items, total, safePage, safeSize);
+        out.put("counts", repo.countDatasetStates(wid, showWorking));
+        out.put("facets", Map.of("tags", repo.listDistinctTags(wid, showWorking)));
+        return out;
     }
 
     public String generateUniqueSlug(long wid, String category) {
@@ -637,5 +671,31 @@ public class DatasetService {
             return repo.listEventsReader(wid, actor.userId(), safeLimit);
         }
         throw new ApiError(403, "FORBIDDEN", "无权查阅审计日志");
+    }
+
+    public Map<String, Object> listEventsPaged(Principal actor, long wid, Long datasetId, String q, String outcome,
+                                               int page, int pageSize) {
+        Set<String> roles = auth.requireWorkspaceMember(actor, wid);
+        String scope;
+        if (actor.platformAdmin()) {
+            scope = "ADMIN";
+        } else if (roles.contains("reviewer")) {
+            scope = "REVIEWER";
+        } else if (roles.contains("editor")) {
+            scope = "EDITOR";
+        } else if (roles.contains("dict_admin")) {
+            scope = "DICT_ADMIN";
+        } else if (roles.contains("reader")) {
+            scope = "READER";
+        } else {
+            throw new ApiError(403, "FORBIDDEN", "无权查阅审计日志");
+        }
+        int safeSize = PageResult.clampPageSize(pageSize, 15, 100);
+        long total = repo.countEvents(scope, wid, datasetId, actor.userId(), q, outcome);
+        int totalPages = PageResult.totalPages(total, safeSize);
+        int safePage = Math.min(PageResult.clampPage(page), totalPages);
+        int offset = (safePage - 1) * safeSize;
+        var items = repo.listEventsPaged(scope, wid, datasetId, actor.userId(), q, outcome, safeSize, offset);
+        return PageResult.of(items, total, safePage, safeSize);
     }
 }

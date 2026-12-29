@@ -416,6 +416,16 @@ export type EtlPreviewResult = {
   trace_steps: { step: string; status: string; detail: string; at?: string }[]
 }
 
+export type PageResponse<T> = {
+  items: T[]
+  total: number
+  page: number
+  page_size: number
+  total_pages: number
+  counts?: Record<string, number>
+  facets?: { tags?: string[] }
+}
+
 export const modalityLabels: Record<string, string> = {
   tabular: '表格',
   text: '文本',
@@ -424,6 +434,17 @@ export const modalityLabels: Record<string, string> = {
   video: '视频',
   binary: '二进制',
   multimodal: '多模态',
+}
+
+export function modalityClass(m: string): string {
+  const s = (m || '').trim().toLowerCase()
+  if (s === 'tabular' || s === '表格') return 'mod-tabular'
+  if (s === 'text' || s === '文本') return 'mod-text'
+  if (s === 'image' || s === '图像') return 'mod-image'
+  if (s === 'audio' || s === '音频') return 'mod-audio'
+  if (s === 'video' || s === '视频') return 'mod-video'
+  if (s === 'multimodal' || s === '多模态') return 'mod-multimodal'
+  return 'mod-binary'
 }
 
 export const datasetKindLabels: Record<string, string> = {

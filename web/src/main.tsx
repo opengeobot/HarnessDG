@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ArrowUpDown, ChevronRight, FolderSearch, LogOut, Plus, RefreshCw, Search } from 'lucide-react'
+import { ArrowUpDown, ChevronRight, FolderSearch, LogOut, Plus, RefreshCw, RotateCcw, Search } from 'lucide-react'
 import {
   api,
   Card,
@@ -8,6 +8,7 @@ import {
   datasetKindLabels,
   DictOptionsMap,
   MeResponse,
+  PageResponse,
   RevisionDetail,
   roleLabels,
   setCsrfToken,
@@ -21,7 +22,7 @@ import { GovernancePage } from './governance'
 import { TransfersPage } from './transfers'
 import { AdminPage } from './admin'
 import { SdkHelpPage } from './sdkHelp'
-import { HistoryTable, Mark, modalityIcons, StateBadge } from './shared'
+import { HistoryTable, Mark, modalityIcons, Pagination, StateBadge } from './shared'
 import './style.css'
 
 type NavTab = 'catalog' | 'governance' | 'transfers' | 'review' | 'dictionary' | 'archive' | 'audit' | 'admin' | 'sdk'
@@ -40,24 +41,56 @@ function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout
   const defaultTab: NavTab = hasDataAccess ? 'catalog' : isDictAdmin ? 'dictionary' : me.user.is_platform_admin ? 'admin' : 'sdk'
   const [nav, setNav] = useState<NavTab>(defaultTab)
   const [datasets, setDatasets] = useState<Card[]>([])
+  const [total, setTotal] = useState(0)
+  const [counts, setCounts] = useState<Record<string, number>>({})
+  const [facetTags, setFacetTags] = useState<string[]>([])
   const [dictOptions, setDictOptions] = useState<DictOptionsMap>({})
   const [detail, setDetail] = useState<RevisionDetail>()
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [modality, setModality] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('')
+  const [tagFilter, setTagFilter] = useState('')
   const [kindFilter, setKindFilter] = useState('')
   const [stateFilter, setStateFilter] = useState('')
   const [sort, setSort] = useState('updated')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
   const [creating, setCreating] = useState(false)
   const [refreshTick, setRefreshTick] = useState(0)
   const [error, setError] = useState('')
 
-  async function loadCatalog(targetWs = ws) {
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(search.trim())
+      setPage(1)
+    }, 200)
+    return () => clearTimeout(t)
+  }, [search])
+
+  async function loadCatalog(targetWs = ws, overridePage?: number) {
     if (!targetWs || !hasDataAccess) return
     setError('')
     try {
-      const list = await api<Card[]>(`/workspaces/${targetWs.id}/datasets`)
-      setDatasets(list)
+      const effectiveState =
+        nav === 'archive' ? 'ARCHIVED' : nav === 'review' ? 'REVIEW' : stateFilter || 'ACTIVE'
+      const params = new URLSearchParams({
+        state: effectiveState,
+        sort,
+        page: String(overridePage ?? page),
+        page_size: String(pageSize),
+      })
+      if (debouncedSearch) params.set('q', debouncedSearch)
+      if (modality) params.set('modality', modality)
+      if (categoryFilter) params.set('category', categoryFilter)
+      if (tagFilter) params.set('tag', tagFilter)
+      if (kindFilter) params.set('dataset_kind', kindFilter)
+      const res = await api<PageResponse<Card>>(`/workspaces/${targetWs.id}/datasets?${params}`)
+      setDatasets(res.items)
+      setTotal(res.total)
+      if (res.counts) setCounts(res.counts)
+      if (res.facets?.tags) setFacetTags(res.facets.tags)
+      if (res.page !== (overridePage ?? page)) setPage(res.page)
       setRefreshTick((n) => n + 1)
     } catch (e) {
       setError((e as Error).message)
@@ -90,11 +123,39 @@ function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout
 
   useEffect(() => {
     setDetail(undefined)
+    setPage(1)
     if (ws) {
       api<DictOptionsMap>(`/workspaces/${ws.id}/dictionaries/options`).then(setDictOptions).catch(() => {})
-      if (hasDataAccess) loadCatalog(ws)
     }
   }, [ws?.id])
+
+  useEffect(() => {
+    if (ws && hasDataAccess && (nav === 'catalog' || nav === 'review' || nav === 'archive')) {
+      loadCatalog(ws)
+    }
+  }, [ws?.id, nav, stateFilter, debouncedSearch, modality, categoryFilter, tagFilter, kindFilter, sort, page, pageSize])
+
+  const allTagOptions = useMemo(() => {
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const o of dictOptions.ds_tag || []) {
+      const k = o.code.toLowerCase()
+      if (!seen.has(k)) {
+        seen.add(k)
+        out.push(o.code)
+      }
+    }
+    for (const t of facetTags) {
+      const k = t.toLowerCase()
+      if (!seen.has(k)) {
+        seen.add(k)
+        out.push(t)
+      }
+    }
+    return out
+  }, [dictOptions.ds_tag, facetTags])
+
+  const hasCatalogFilters = !!(search || categoryFilter || kindFilter || modality || tagFilter)
 
   const roleBadge = isSuperAdmin
     ? roleLabels.platform_admin
@@ -112,27 +173,8 @@ function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout
     { id: 'sdk', label: '客户端与帮助', show: true },
   ]
 
-  const reviewCount = datasets.filter((d) => !d.archived && d.state === 'REVIEW').length
-  const filteredBase = datasets.filter((d) =>
-    nav === 'archive' ? d.archived : !d.archived && (nav !== 'review' || d.state === 'REVIEW'),
-  )
-  const matches = filteredBase
-    .filter(
-      (d) =>
-        (!stateFilter || d.state === stateFilter) &&
-        (!modality || d.modality === modality) &&
-        (!categoryFilter || d.category === categoryFilter) &&
-        (!kindFilter || (d.dataset_kind || 'RAW') === kindFilter) &&
-        [d.title, d.slug, d.category || '', d.task, d.owner_name, d.tags, d.master_domain || '']
-          .join(' ')
-          .toLowerCase()
-          .includes(search.trim().toLowerCase()),
-    )
-    .sort((a, b) => {
-      if (sort === 'title') return a.title.localeCompare(b.title, 'zh')
-      if (sort === 'rows') return b.rows - a.rows
-      return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
-    })
+  const reviewCount = counts.REVIEW ?? 0
+  const matches = datasets
 
   return (
     <div className="appShell">
@@ -195,10 +237,14 @@ function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout
                 setNav(n.id)
                 setDetail(undefined)
                 setSearch('')
+                setDebouncedSearch('')
                 setModality('')
+                setCategoryFilter('')
+                setTagFilter('')
+                setKindFilter('')
                 setStateFilter('')
+                setPage(1)
                 if (n.id === 'catalog' || n.id === 'review' || n.id === 'archive') {
-                  loadCatalog()
                   if (ws) api<DictOptionsMap>(`/workspaces/${ws.id}/dictionaries/options`).then(setDictOptions).catch(() => {})
                 }
               }}
@@ -269,13 +315,20 @@ function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout
             {nav === 'catalog' && (isEditor || isReviewer) && (
               <nav className="tabs">
                 {[
-                  ['', '全部'],
-                  ['DRAFT', '草稿'],
-                  ['REVIEW', '待审核'],
-                  ['PUBLISHED', '已发布'],
-                ].map(([val, label]) => (
-                  <button key={val} className={stateFilter === val ? 'active' : ''} onClick={() => setStateFilter(val)}>
-                    {label} <span>{filteredBase.filter((d) => !val || d.state === val).length}</span>
+                  ['', '全部', counts.ALL ?? 0],
+                  ['DRAFT', '草稿', counts.DRAFT ?? 0],
+                  ['REVIEW', '待审核', counts.REVIEW ?? 0],
+                  ['PUBLISHED', '已发布', counts.PUBLISHED ?? 0],
+                ].map(([val, label, cnt]) => (
+                  <button
+                    key={String(val)}
+                    className={stateFilter === val ? 'active' : ''}
+                    onClick={() => {
+                      setStateFilter(String(val))
+                      setPage(1)
+                    }}
+                  >
+                    {label} <span>{cnt}</span>
                   </button>
                 ))}
               </nav>
@@ -292,19 +345,40 @@ function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout
                   onChange={(e) => setSearch(e.target.value)}
                 />
               </div>
-              <select aria-label="分类" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
+              <select
+                aria-label="分类"
+                value={categoryFilter}
+                onChange={(e) => {
+                  setCategoryFilter(e.target.value)
+                  setPage(1)
+                }}
+              >
                 <option value="">全部分类</option>
                 {(dictOptions.ds_category || []).map((o) => (
                   <option key={o.code} value={o.code}>{o.label}</option>
                 ))}
               </select>
-              <select aria-label="形态" value={kindFilter} onChange={(e) => setKindFilter(e.target.value)}>
+              <select
+                aria-label="形态"
+                value={kindFilter}
+                onChange={(e) => {
+                  setKindFilter(e.target.value)
+                  setPage(1)
+                }}
+              >
                 <option value="">全部形态</option>
                 {(dictOptions.ds_kind || []).map((o) => (
                   <option key={o.code} value={o.code}>{o.label}</option>
                 ))}
               </select>
-              <select aria-label="模态" value={modality} onChange={(e) => setModality(e.target.value)}>
+              <select
+                aria-label="模态"
+                value={modality}
+                onChange={(e) => {
+                  setModality(e.target.value)
+                  setPage(1)
+                }}
+              >
                 <option value="">全部模态</option>
                 {(dictOptions.ds_modality?.length
                   ? dictOptions.ds_modality.map((o) => o.code)
@@ -313,14 +387,51 @@ function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout
                   <option key={m}>{m}</option>
                 ))}
               </select>
+              <select
+                aria-label="标签"
+                value={tagFilter}
+                onChange={(e) => {
+                  setTagFilter(e.target.value)
+                  setPage(1)
+                }}
+              >
+                <option value="">全部标签</option>
+                {allTagOptions.map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
               <div className="sortBox">
                 <ArrowUpDown size={15} />
-                <select aria-label="排序" value={sort} onChange={(e) => setSort(e.target.value)}>
+                <select
+                  aria-label="排序"
+                  value={sort}
+                  onChange={(e) => {
+                    setSort(e.target.value)
+                    setPage(1)
+                  }}
+                >
                   <option value="updated">最近更新</option>
                   <option value="title">名称排序</option>
                   <option value="rows">行数最多</option>
                 </select>
               </div>
+              {hasCatalogFilters && (
+                <button
+                  type="button"
+                  className="compactBtn"
+                  onClick={() => {
+                    setSearch('')
+                    setDebouncedSearch('')
+                    setCategoryFilter('')
+                    setKindFilter('')
+                    setModality('')
+                    setTagFilter('')
+                    setPage(1)
+                  }}
+                >
+                  <RotateCcw size={13} /> 重置
+                </button>
+              )}
             </div>
 
             <section className="card">
@@ -389,13 +500,22 @@ function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout
                 </table>
               </div>
               {matches.length ? (
-                <div className="tableFoot">共 {matches.length} 个数据集</div>
+                <Pagination
+                  page={page}
+                  pageSize={pageSize}
+                  total={total}
+                  unit="个数据集"
+                  onChange={(nextPage, nextSize) => {
+                    setPage(nextSize !== pageSize ? 1 : nextPage)
+                    setPageSize(nextSize)
+                  }}
+                />
               ) : (
                 <div className="blank">
                   <FolderSearch size={36} />
-                  <b>{filteredBase.length ? '未找到匹配项' : '这里还没有数据集'}</b>
+                  <b>{hasCatalogFilters || (nav === 'catalog' && stateFilter) ? '未找到匹配项' : '这里还没有数据集'}</b>
                   <span>
-                    {filteredBase.length
+                    {hasCatalogFilters || (nav === 'catalog' && stateFilter)
                       ? '试试其他关键词或筛选条件。'
                       : nav === 'catalog' && isEditor
                         ? '新建一个数据集开始治理与发布。'

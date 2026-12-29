@@ -1,5 +1,6 @@
 package io.harnessdg.dictionary.controller;
 
+import io.harnessdg.common.model.PageResult;
 import io.harnessdg.common.model.Principal;
 import io.harnessdg.dictionary.service.DictionaryService;
 import java.io.*;
@@ -28,11 +29,17 @@ public class DictionaryController {
     }
 
     @GetMapping("/dictionaries")
-    public List<Map<String, Object>> listDictionaries(@RequestAttribute(Principal.ATTR) Principal principal,
-                                                      @PathVariable long wid,
-                                                      @RequestParam(defaultValue = "") String q,
-                                                      @RequestParam(defaultValue = "") String category) {
-        return dicts.listDictionaries(principal, wid, q, category);
+    public Object listDictionaries(@RequestAttribute(Principal.ATTR) Principal principal,
+                                   @PathVariable long wid,
+                                   @RequestParam(defaultValue = "") String q,
+                                   @RequestParam(defaultValue = "") String category,
+                                   @RequestParam(required = false) Integer page,
+                                   @RequestParam(defaultValue = "10") int page_size) {
+        var list = dicts.listDictionaries(principal, wid, q, category);
+        if (page != null) {
+            return PageResult.slice(list, page, page_size, 10, 100);
+        }
+        return list;
     }
 
     @PostMapping("/dictionaries")
@@ -126,8 +133,22 @@ public class DictionaryController {
     }
 
     @GetMapping("/fields")
-    public List<Map<String, Object>> listFields(@RequestAttribute(Principal.ATTR) Principal principal, @PathVariable long wid) {
-        return dicts.listFields(principal, wid);
+    public Object listFields(@RequestAttribute(Principal.ATTR) Principal principal,
+                             @PathVariable long wid,
+                             @RequestParam(defaultValue = "") String q,
+                             @RequestParam(required = false) Integer page,
+                             @RequestParam(defaultValue = "10") int page_size) {
+        var list = dicts.listFields(principal, wid);
+        String kw = q == null ? "" : q.strip().toLowerCase(Locale.ROOT);
+        if (!kw.isEmpty()) {
+            list = list.stream().filter(f -> (Objects.toString(f.get("code"), "") + " "
+                    + Objects.toString(f.get("name"), "") + " "
+                    + Objects.toString(f.get("dict_code"), "")).toLowerCase(Locale.ROOT).contains(kw)).toList();
+        }
+        if (page != null) {
+            return PageResult.slice(list, page, page_size, 10, 100);
+        }
+        return list;
     }
 
     @PostMapping("/fields")
@@ -137,8 +158,21 @@ public class DictionaryController {
     }
 
     @GetMapping("/schemas")
-    public List<Map<String, Object>> listSchemas(@RequestAttribute(Principal.ATTR) Principal principal, @PathVariable long wid) {
-        return dicts.listSchemas(principal, wid);
+    public Object listSchemas(@RequestAttribute(Principal.ATTR) Principal principal,
+                              @PathVariable long wid,
+                              @RequestParam(defaultValue = "") String q,
+                              @RequestParam(required = false) Integer page,
+                              @RequestParam(defaultValue = "10") int page_size) {
+        var list = dicts.listSchemas(principal, wid);
+        String kw = q == null ? "" : q.strip().toLowerCase(Locale.ROOT);
+        if (!kw.isEmpty()) {
+            list = list.stream().filter(s -> (Objects.toString(s.get("code"), "") + " "
+                    + Objects.toString(s.get("name"), "")).toLowerCase(Locale.ROOT).contains(kw)).toList();
+        }
+        if (page != null) {
+            return PageResult.slice(list, page, page_size, 10, 100);
+        }
+        return list;
     }
 
     @PostMapping("/schemas")

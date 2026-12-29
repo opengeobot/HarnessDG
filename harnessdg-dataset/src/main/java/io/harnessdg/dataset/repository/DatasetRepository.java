@@ -12,14 +12,12 @@ public class DatasetRepository {
         this.db = db;
     }
 
-    public List<Map<String, Object>> listDatasets(long wid, boolean showWorking, String kw,
-                                                  String modFilter, String stateFilter, String catFilter,
-                                                  String tagFilter, String kindFilter, String domainFilter,
-                                                  String orderClause) {
-        return db.queryForList("""
-                SELECT latest.*,
-                       pub.number AS published_number,
-                       pub.id AS published_revision_id
+    private record SqlFilter(String sql, List<Object> params) {}
+
+    private SqlFilter buildDatasetFilter(long wid, boolean showWorking, String kw,
+                                         String modFilter, String stateFilter, String catFilter,
+                                         String tagFilter, String kindFilter, String domainFilter) {
+        StringBuilder sql = new StringBuilder("""
                 FROM (
                     SELECT DISTINCT ON (c.dataset_id) c.*
                     FROM catalog c
@@ -32,22 +30,113 @@ public class DatasetRepository {
                 WHERE (lower(latest.title) LIKE ? OR lower(latest.slug) LIKE ? OR lower(latest.task) LIKE ?
                        OR lower(latest.owner_name) LIKE ? OR lower(latest.tags) LIKE ?
                        OR lower(latest.category) LIKE ? OR lower(latest.master_domain) LIKE ?
-                       OR lower(latest.readme_md) LIKE ?)
+                       OR lower(latest.summary) LIKE ? OR lower(latest.readme_md) LIKE ?)
                   AND (? = '' OR latest.modality = ?)
-                  AND (? = '' OR (? = 'ARCHIVED' AND latest.archived) OR (NOT latest.archived AND latest.state = ?))
+                  AND (? = '' OR (? = 'ACTIVE' AND NOT latest.archived) OR (? = 'ARCHIVED' AND latest.archived) OR (NOT latest.archived AND latest.state = ?))
                   AND (? = '' OR latest.category = ?)
-                  AND (? = '' OR lower(latest.tags) LIKE ?)
                   AND (? = '' OR latest.dataset_kind = ?)
                   AND (? = '' OR latest.master_domain = ?)
-                ORDER BY\s""" + orderClause,
-                wid, showWorking, showWorking,
-                kw, kw, kw, kw, kw, kw, kw, kw,
-                modFilter, modFilter,
-                stateFilter, stateFilter, stateFilter,
-                catFilter, catFilter,
-                tagFilter, "%" + tagFilter + "%",
-                kindFilter, kindFilter,
-                domainFilter, domainFilter);
+                """);
+        List<Object> params = new ArrayList<>();
+        params.add(wid);
+        params.add(showWorking);
+        params.add(showWorking);
+        for (int i = 0; i < 9; i++) params.add(kw);
+        params.add(modFilter); params.add(modFilter);
+        params.add(stateFilter); params.add(stateFilter); params.add(stateFilter); params.add(stateFilter);
+        params.add(catFilter); params.add(catFilter);
+        params.add(kindFilter); params.add(kindFilter);
+        params.add(domainFilter); params.add(domainFilter);
+        if (tagFilter != null && !tagFilter.isBlank()) {
+            for (String tok : tagFilter.split("[,，]")) {
+                String t = tok.strip().toLowerCase(Locale.ROOT);
+                if (!t.isEmpty()) {
+                    sql.append(" AND lower(latest.tags) LIKE ?");
+                    params.add("%" + t + "%");
+                }
+            }
+        }
+        return new SqlFilter(sql.toString(), params);
+    }
+
+    public List<Map<String, Object>> listDatasets(long wid, boolean showWorking, String kw,
+                                                  String modFilter, String stateFilter, String catFilter,
+                                                  String tagFilter, String kindFilter, String domainFilter,
+                                                  String orderClause) {
+        SqlFilter f = buildDatasetFilter(wid, showWorking, kw, modFilter, stateFilter, catFilter, tagFilter, kindFilter, domainFilter);
+        String sql = "SELECT latest.*, pub.number AS published_number, pub.id AS published_revision_id "
+                + f.sql() + " ORDER BY " + orderClause;
+        return db.queryForList(sql, f.params().toArray());
+    }
+
+    public long countDatasets(long wid, boolean showWorking, String kw,
+                              String modFilter, String stateFilter, String catFilter,
+                              String tagFilter, String kindFilter, String domainFilter) {
+        SqlFilter f = buildDatasetFilter(wid, showWorking, kw, modFilter, stateFilter, catFilter, tagFilter, kindFilter, domainFilter);
+        Long n = db.queryForObject("SELECT count(*) " + f.sql(), Long.class, f.params().toArray());
+        return n == null ? 0L : n;
+    }
+
+    public List<Map<String, Object>> listDatasetsPage(long wid, boolean showWorking, String kw,
+                                                      String modFilter, String stateFilter, String catFilter,
+                                                      String tagFilter, String kindFilter, String domainFilter,
+                                                      String orderClause, int limit, int offset) {
+        SqlFilter f = buildDatasetFilter(wid, showWorking, kw, modFilter, stateFilter, catFilter, tagFilter, kindFilter, domainFilter);
+        List<Object> params = new ArrayList<>(f.params());
+        params.add(limit);
+        params.add(offset);
+        String sql = "SELECT latest.*, pub.number AS published_number, pub.id AS published_revision_id "
+                + f.sql() + " ORDER BY " + orderClause + " LIMIT ? OFFSET ?";
+        return db.queryForList(sql, params.toArray());
+    }
+
+    public Map<String, Object> countDatasetStates(long wid, boolean showWorking) {
+        var row = db.queryForMap("""
+                SELECT count(*) FILTER (WHERE NOT latest.archived) AS active_count,
+                       count(*) FILTER (WHERE NOT latest.archived AND latest.state = 'DRAFT') AS draft_count,
+                       count(*) FILTER (WHERE NOT latest.archived AND latest.state = 'REVIEW') AS review_count,
+                       count(*) FILTER (WHERE NOT latest.archived AND latest.state = 'PUBLISHED') AS published_count,
+                       count(*) FILTER (WHERE latest.archived) AS archived_count
+                FROM (
+                    SELECT DISTINCT ON (c.dataset_id) c.dataset_id, c.archived, c.state
+                    FROM catalog c
+                    WHERE c.workspace_id = ?
+                      AND (? OR (NOT c.archived AND c.state = 'PUBLISHED'))
+                    ORDER BY c.dataset_id,
+                             CASE WHEN ? THEN c.number ELSE (CASE WHEN c.state = 'PUBLISHED' THEN c.number ELSE -1 END) END DESC
+                ) latest
+                """, wid, showWorking, showWorking);
+        var out = new LinkedHashMap<String, Object>();
+        out.put("ALL", ((Number) row.get("active_count")).longValue());
+        out.put("DRAFT", ((Number) row.get("draft_count")).longValue());
+        out.put("REVIEW", ((Number) row.get("review_count")).longValue());
+        out.put("PUBLISHED", ((Number) row.get("published_count")).longValue());
+        out.put("ARCHIVED", ((Number) row.get("archived_count")).longValue());
+        return out;
+    }
+
+    public List<String> listDistinctTags(long wid, boolean showWorking) {
+        List<String> rawTags = db.queryForList("""
+                SELECT latest.tags
+                FROM (
+                    SELECT DISTINCT ON (c.dataset_id) c.dataset_id, c.archived, c.tags
+                    FROM catalog c
+                    WHERE c.workspace_id = ?
+                      AND (? OR (NOT c.archived AND c.state = 'PUBLISHED'))
+                    ORDER BY c.dataset_id,
+                             CASE WHEN ? THEN c.number ELSE (CASE WHEN c.state = 'PUBLISHED' THEN c.number ELSE -1 END) END DESC
+                ) latest
+                WHERE NOT latest.archived AND latest.tags IS NOT NULL AND btrim(latest.tags) <> ''
+                """, String.class, wid, showWorking, showWorking);
+        TreeSet<String> distinct = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (String line : rawTags) {
+            if (line == null) continue;
+            for (String tok : line.split("[,，]")) {
+                String t = tok.strip();
+                if (!t.isEmpty()) distinct.add(t);
+            }
+        }
+        return new ArrayList<>(distinct);
     }
 
     public String findWorkspaceCode(long wid) {
@@ -472,5 +561,75 @@ public class DatasetRepository {
                 WHERE e.workspace_id = ? AND e.actor_id = ?
                 ORDER BY e.id DESC LIMIT ?
                 """, wid, userId, limit);
+    }
+
+    private SqlFilter buildEventsFilter(String scope, long wid, Long datasetId, long userId, String kw, String outcome) {
+        StringBuilder sql = new StringBuilder();
+        List<Object> params = new ArrayList<>();
+        sql.append("FROM audit_event e ");
+        if ("DICT_ADMIN".equals(scope)) {
+            sql.append("WHERE e.workspace_id = ? AND e.resource_type IN ('dictionary','dict_version','field_def','dataset_schema','schema_version') ");
+            params.add(wid);
+        } else {
+            sql.append("LEFT JOIN dataset d ON e.dataset_id = d.id LEFT JOIN revision r ON e.revision_id = r.id ");
+            switch (scope) {
+                case "ADMIN" -> {
+                    sql.append("WHERE (e.workspace_id = ? OR e.workspace_id IS NULL) AND (?::bigint IS NULL OR e.dataset_id = ?) ");
+                    params.add(wid); params.add(datasetId); params.add(datasetId);
+                }
+                case "REVIEWER" -> {
+                    sql.append("WHERE e.workspace_id = ? AND (?::bigint IS NULL OR e.dataset_id = ?) ");
+                    params.add(wid); params.add(datasetId); params.add(datasetId);
+                }
+                case "EDITOR" -> {
+                    sql.append("""
+                            WHERE e.workspace_id = ? AND (?::bigint IS NULL OR e.dataset_id = ?)
+                              AND (e.actor_id = ? OR d.owner_id = ? OR EXISTS (
+                                  SELECT 1 FROM revision_contributor rc JOIN revision rx ON rx.id=rc.revision_id
+                                  WHERE rx.dataset_id = e.dataset_id AND rc.user_id = ?
+                              ))
+                            """);
+                    params.add(wid); params.add(datasetId); params.add(datasetId);
+                    params.add(userId); params.add(userId); params.add(userId);
+                }
+                default -> {
+                    sql.append("WHERE e.workspace_id = ? AND e.actor_id = ? ");
+                    params.add(wid); params.add(userId);
+                }
+            }
+        }
+        if (outcome != null && !outcome.isBlank()) {
+            sql.append(" AND e.outcome = ?");
+            params.add(outcome.strip().toUpperCase(Locale.ROOT));
+        }
+        if (kw != null && !kw.isBlank()) {
+            String like = "%" + kw.strip().toLowerCase(Locale.ROOT) + "%";
+            if ("DICT_ADMIN".equals(scope)) {
+                sql.append(" AND (lower(coalesce(e.actor,'')) LIKE ? OR lower(coalesce(e.action,'')) LIKE ? OR lower(coalesce(e.detail,'')) LIKE ? OR lower(coalesce(e.resource_type,'')) LIKE ?)");
+                params.add(like); params.add(like); params.add(like); params.add(like);
+            } else {
+                sql.append(" AND (lower(coalesce(e.actor,'')) LIKE ? OR lower(coalesce(e.action,'')) LIKE ? OR lower(coalesce(e.detail,'')) LIKE ? OR lower(coalesce(d.slug,'')) LIKE ? OR lower(coalesce(e.resource_type,'')) LIKE ?)");
+                params.add(like); params.add(like); params.add(like); params.add(like); params.add(like);
+            }
+        }
+        return new SqlFilter(sql.toString(), params);
+    }
+
+    public long countEvents(String scope, long wid, Long datasetId, long userId, String kw, String outcome) {
+        SqlFilter f = buildEventsFilter(scope, wid, datasetId, userId, kw, outcome);
+        Long n = db.queryForObject("SELECT count(*) " + f.sql(), Long.class, f.params().toArray());
+        return n == null ? 0L : n;
+    }
+
+    public List<Map<String, Object>> listEventsPaged(String scope, long wid, Long datasetId, long userId,
+                                                     String kw, String outcome, int limit, int offset) {
+        SqlFilter f = buildEventsFilter(scope, wid, datasetId, userId, kw, outcome);
+        String select = "DICT_ADMIN".equals(scope)
+                ? "SELECT e.*, NULL::text AS slug, NULL::int AS number "
+                : "SELECT e.*, d.slug, r.number ";
+        List<Object> params = new ArrayList<>(f.params());
+        params.add(limit);
+        params.add(offset);
+        return db.queryForList(select + f.sql() + " ORDER BY e.id DESC LIMIT ? OFFSET ?", params.toArray());
     }
 }

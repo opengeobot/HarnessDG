@@ -29,16 +29,21 @@ public class DatasetController {
     }
 
     @GetMapping("/datasets")
-    public List<Map<String, Object>> list(@RequestAttribute(Principal.ATTR) Principal principal,
-                                          @PathVariable long wid,
-                                          @RequestParam(defaultValue = "") String q,
-                                          @RequestParam(defaultValue = "") String modality,
-                                          @RequestParam(defaultValue = "") String state,
-                                          @RequestParam(defaultValue = "updated") String sort,
-                                          @RequestParam(defaultValue = "") String category,
-                                          @RequestParam(defaultValue = "") String tag,
-                                          @RequestParam(defaultValue = "") String dataset_kind,
-                                          @RequestParam(defaultValue = "") String master_domain) {
+    public Object list(@RequestAttribute(Principal.ATTR) Principal principal,
+                       @PathVariable long wid,
+                       @RequestParam(defaultValue = "") String q,
+                       @RequestParam(defaultValue = "") String modality,
+                       @RequestParam(defaultValue = "") String state,
+                       @RequestParam(defaultValue = "updated") String sort,
+                       @RequestParam(defaultValue = "") String category,
+                       @RequestParam(defaultValue = "") String tag,
+                       @RequestParam(defaultValue = "") String dataset_kind,
+                       @RequestParam(defaultValue = "") String master_domain,
+                       @RequestParam(required = false) Integer page,
+                       @RequestParam(defaultValue = "10") int page_size) {
+        if (page != null) {
+            return datasets.listDatasetsPaged(principal, wid, q, modality, state, sort, category, tag, dataset_kind, master_domain, page, page_size);
+        }
         return datasets.listDatasets(principal, wid, q, modality, state, sort, category, tag, dataset_kind, master_domain);
     }
 
@@ -263,10 +268,17 @@ public class DatasetController {
     }
 
     @GetMapping("/events")
-    public List<Map<String, Object>> events(@RequestAttribute(Principal.ATTR) Principal principal,
-                                            @PathVariable long wid,
-                                            @RequestParam(required = false) Long dataset,
-                                            @RequestParam(defaultValue = "200") int limit) {
+    public Object events(@RequestAttribute(Principal.ATTR) Principal principal,
+                         @PathVariable long wid,
+                         @RequestParam(required = false) Long dataset,
+                         @RequestParam(defaultValue = "200") int limit,
+                         @RequestParam(defaultValue = "") String q,
+                         @RequestParam(defaultValue = "") String outcome,
+                         @RequestParam(required = false) Integer page,
+                         @RequestParam(defaultValue = "15") int page_size) {
+        if (page != null) {
+            return datasets.listEventsPaged(principal, wid, dataset, q, outcome, page, page_size);
+        }
         return datasets.listEvents(principal, wid, dataset, limit);
     }
 

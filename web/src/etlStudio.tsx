@@ -31,6 +31,7 @@ import {
   QualityScoreCard,
   size,
 } from './api'
+import { DatasetPicker } from './datasetPicker'
 
 const QUICK_GOALS = [
   '自动清理空白、过滤空行、脱敏手机号邮箱并去重',
@@ -42,11 +43,11 @@ const QUICK_GOALS = [
 export function EtlStudio({
   workspaceId,
   canEdit,
-  datasets,
   models,
   skills,
   options,
   llmConfigured,
+  refreshKey = 0,
   presetSkill,
   onClearPreset,
   onJobCompleted,
@@ -54,11 +55,11 @@ export function EtlStudio({
 }: {
   workspaceId: number
   canEdit: boolean
-  datasets: Card[]
   models: MasterDataModel[]
   skills: GovernanceSkill[]
   options: DictOptionsMap
   llmConfigured: boolean
+  refreshKey?: number
   presetSkill?: GovernanceSkill | null
   onClearPreset?: () => void
   onJobCompleted: (job: GovernanceJob) => void
@@ -67,6 +68,7 @@ export function EtlStudio({
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1)
   const [catalog, setCatalog] = useState<EtlCatalog>({ operators: [], recipes: [] })
   const [selectedDs, setSelectedDs] = useState<number[]>([])
+  const [selectedCards, setSelectedCards] = useState<Card[]>([])
   const [selectedRecipe, setSelectedRecipe] = useState<string>('')
   const [inspection, setInspection] = useState<EtlInspection | null>(null)
 
@@ -130,12 +132,6 @@ export function EtlStudio({
     setError('')
   }
 
-  function toggleDs(did: number) {
-    setSelectedDs((prev) => (prev.includes(did) ? prev.filter((x) => x !== did) : [...prev, did]))
-    setInspection(null)
-    setPreview(null)
-  }
-
   function applyRecipe(rec: EtlRecipeDef) {
     setSelectedRecipe(rec.key)
     setJobType(rec.job_type)
@@ -163,7 +159,7 @@ export function EtlStudio({
       })
       setInspection(res)
       if (!targetName) {
-        const firstDs = datasets.find((d) => d.dataset_id === selectedDs[0])
+        const firstDs = selectedCards[0]
         setTargetName(firstDs ? `${firstDs.title}_治理规范版` : '多模态高质量治理集')
       }
       if (goNext) {
@@ -468,26 +464,27 @@ export function EtlStudio({
 
           <section className="card pad">
             <div className="introSectionHead">
-              <h2>选择源数据集（可多选，支持混合模态）</h2>
+              <div>
+                <h2>选择源数据集（可多选，支持混合模态）</h2>
+                <p className="muted" style={{ margin: '4px 0 0' }}>
+                  支持按名称/标识模糊匹配，以及按分类、模态、标签、形态组合筛选，跨页保留已选项目。
+                </p>
+              </div>
               <span className="pill neutral">已选 {selectedDs.length} 项</span>
             </div>
-            <div className="fieldChecklist" style={{ maxHeight: 280 }}>
-              {datasets.map((d) => (
-                <label key={d.dataset_id} className="checkLine">
-                  <input
-                    type="checkbox"
-                    checked={selectedDs.includes(d.dataset_id)}
-                    onChange={() => toggleDs(d.dataset_id)}
-                  />
-                  <span>
-                    <b>{d.title}</b>{' '}
-                    <span className="modalityBadge mod-tabular">{d.modality}</span>{' '}
-                    <code>{d.slug}</code> · {d.files} 文件 / {d.rows} 行
-                  </span>
-                </label>
-              ))}
-              {!datasets.length && <span className="muted">当前工作区暂无可用源数据集，请先上传数据。</span>}
-            </div>
+            <DatasetPicker
+              workspaceId={workspaceId}
+              options={options}
+              selectedIds={selectedDs}
+              refreshKey={refreshKey}
+              defaultPageSize={8}
+              onChange={(ids, cards) => {
+                setSelectedDs(ids)
+                setSelectedCards(cards)
+                setInspection(null)
+                setPreview(null)
+              }}
+            />
 
             <div className="inline" style={{ marginTop: 14, justifyContent: 'flex-end' }}>
               <button

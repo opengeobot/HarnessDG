@@ -34,7 +34,7 @@ import {
   Workspace,
 } from './api'
 import { buildModelScopeTemplate, CopyButton, DatasetIntroView } from './datasetIntro'
-import { HistoryTable, Mark, Modal, modalityIcons, StateBadge } from './shared'
+import { HistoryTable, Mark, Modal, modalityIcons, Pagination, StateBadge, useClientPagination } from './shared'
 
 let pendingEditReadmeDatasetId: number | null = null
 let pendingAiGenerateDatasetId: number | null = null
@@ -614,6 +614,7 @@ export function DatasetDetailPage({
   const [aiResult, setAiResult] = useState<AiQueryResponse>()
   const [aiBusy, setAiBusy] = useState(false)
   const [group, setGroup] = useState('')
+  const [fileSearch, setFileSearch] = useState('')
   const [modal, setModal] = useState<'' | 'edit' | 'upload' | 'reject' | 'withdraw' | 'sdk'>('')
   const [preview, setPreview] = useState<Asset>()
   const [diff, setDiff] = useState<DiffResult>()
@@ -642,6 +643,21 @@ export function DatasetDetailPage({
   const hashCounts = new Map<string, number>()
   files.forEach((f) => hashCounts.set(f.sha256, (hashCounts.get(f.sha256) || 0) + 1))
   const dupHashes = new Set([...hashCounts.entries()].filter(([, n]) => n > 1).map(([h]) => h))
+
+  const filteredFiles = files.filter((f) => {
+    if (group && group !== `${f.subset} / ${f.split}`) return false
+    const kw = fileSearch.trim().toLowerCase()
+    if (!kw) return true
+    return `${f.path} ${f.subset} ${f.split} ${f.batch_code || ''}`.toLowerCase().includes(kw)
+  })
+  const filePager = useClientPagination(filteredFiles, 10)
+
+  const diffRows = [
+    ...(diff?.added || []).map((f) => ({ kind: 'added' as const, file: f })),
+    ...(diff?.replaced || []).map((f) => ({ kind: 'replaced' as const, file: f })),
+    ...(diff?.removed || []).map((f) => ({ kind: 'removed' as const, file: f })),
+  ]
+  const diffPager = useClientPagination(diffRows, 15)
 
   async function runAction(url: string, body?: unknown, keepRev = false) {
     setError('')
@@ -872,35 +888,54 @@ export function DatasetDetailPage({
       {tab === 'files' && (
         <section className="card">
           <div className="cardHead">
-            <select aria-label="筛选子集和分片" value={group} onChange={(e) => setGroup(e.target.value)}>
-              <option value="">全部子集与分片</option>
-              {[...new Set(files.map((f) => `${f.subset} / ${f.split}`))].map((g) => (
-                <option key={g}>{g}</option>
-              ))}
-            </select>
+            <div className="inline" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <select
+                aria-label="筛选子集和分片"
+                value={group}
+                onChange={(e) => {
+                  setGroup(e.target.value)
+                  filePager.setPage(1)
+                }}
+              >
+                <option value="">全部子集与分片</option>
+                {[...new Set(files.map((f) => `${f.subset} / ${f.split}`))].map((g) => (
+                  <option key={g}>{g}</option>
+                ))}
+              </select>
+              <input
+                type="search"
+                aria-label="搜索文件"
+                placeholder="模糊搜索文件路径或批次号"
+                value={fileSearch}
+                onChange={(e) => {
+                  setFileSearch(e.target.value)
+                  filePager.setPage(1)
+                }}
+                style={{ width: 220 }}
+              />
+            </div>
             {isDraft && (
               <button className="primary" onClick={() => { setModalErr(''); setModal('upload') }}>
                 <UploadCloud size={16} /> 上传文件
               </button>
             )}
           </div>
-          {files.length ? (
-            <div className="scroll">
-              <table className="filetable">
-                <thead>
-                  <tr>
-                    <th>逻辑路径</th>
-                    <th>子集 / 分片</th>
-                    <th>大小</th>
-                    <th>结构化行</th>
-                    <th>批次</th>
-                    <th>操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {files
-                    .filter((f) => !group || group === `${f.subset} / ${f.split}`)
-                    .map((f) => (
+          {filteredFiles.length ? (
+            <>
+              <div className="scroll">
+                <table className="filetable">
+                  <thead>
+                    <tr>
+                      <th>逻辑路径</th>
+                      <th>子集 / 分片</th>
+                      <th>大小</th>
+                      <th>结构化行</th>
+                      <th>批次</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filePager.pageItems.map((f) => (
                       <tr key={f.entry_id}>
                         <td>
                           <button className="textLink inline" disabled={c.archived || c.state === 'WITHDRAWN'} onClick={() => setPreview(f)}>
@@ -923,14 +958,16 @@ export function DatasetDetailPage({
                         </td>
                       </tr>
                     ))}
-                </tbody>
-              </table>
-            </div>
+                  </tbody>
+                </table>
+              </div>
+              <Pagination page={filePager.page} pageSize={filePager.pageSize} total={filePager.total} unit="个文件" onChange={filePager.onPageChange} />
+            </>
           ) : (
             <div className="blank">
               <FilePlus2 size={32} />
-              <b>暂无已登记文件</b>
-              <span>{isDraft ? '点击「上传文件」直传，或使用 hdg push 批量/分块入湖。' : '此版本暂无文件。'}</span>
+              <b>{files.length ? '未找到匹配文件' : '暂无已登记文件'}</b>
+              <span>{files.length ? '请调整筛选条件或清空关键词。' : isDraft ? '点击「上传文件」直传，或使用 hdg push 批量/分块入湖。' : '此版本暂无文件。'}</span>
             </div>
           )}
           {c.archived && <p className="warning" style={{ margin: 16 }}>已归档，恢复后可读取文件。</p>}
@@ -959,31 +996,31 @@ export function DatasetDetailPage({
                       </tr>
                     </thead>
                     <tbody>
-                      {diff.added.map((f) => (
-                        <tr key={'a' + f.entry_id}>
-                          <td><span className="pill mint">新增</span></td>
-                          <td>{f.path} · {size(f.bytes)} {f.row_count ? `· ${f.row_count} 行` : ''}</td>
-                          <td><span className="pill mint">摘要一致</span></td>
-                        </tr>
-                      ))}
-                      {diff.replaced.map((f) => (
-                        <tr key={'r' + f.entry_id}>
-                          <td><span className="pill amber">替换</span></td>
-                          <td>{f.path} · {size(f.bytes)}</td>
-                          <td><span className="pill mint">新摘要已确认</span></td>
-                        </tr>
-                      ))}
-                      {diff.removed.map((f) => (
-                        <tr key={'d' + f.entry_id}>
-                          <td><span className="pill rose">移除</span></td>
-                          <td>{f.path}</td>
-                          <td><span className="pill neutral">仅从本版解除</span></td>
+                      {diffPager.pageItems.map(({ kind, file: f }) => (
+                        <tr key={kind[0] + f.entry_id}>
+                          <td>
+                            <span className={`pill ${kind === 'added' ? 'mint' : kind === 'replaced' ? 'amber' : 'rose'}`}>
+                              {kind === 'added' ? '新增' : kind === 'replaced' ? '替换' : '移除'}
+                            </span>
+                          </td>
+                          <td>
+                            {kind === 'removed'
+                              ? f.path
+                              : `${f.path} · ${size(f.bytes)}${kind === 'added' && f.row_count ? ` · ${f.row_count} 行` : ''}`}
+                          </td>
+                          <td>
+                            <span className={`pill ${kind === 'removed' ? 'neutral' : 'mint'}`}>
+                              {kind === 'added' ? '摘要一致' : kind === 'replaced' ? '新摘要已确认' : '仅从本版解除'}
+                            </span>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-                {!diff.added.length && !diff.replaced.length && !diff.removed.length && (
+                {diffRows.length ? (
+                  <Pagination page={diffPager.page} pageSize={diffPager.pageSize} total={diffPager.total} unit="项变更" pageSizeOptions={[15, 30, 50]} onChange={diffPager.onPageChange} />
+                ) : (
                   <div className="blank">与父版本相比文件清单无变化</div>
                 )}
               </section>

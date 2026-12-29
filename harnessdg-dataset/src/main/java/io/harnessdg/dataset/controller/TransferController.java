@@ -18,7 +18,13 @@ public class TransferController {
     }
 
     @GetMapping("/transfers")
-    public List<Map<String, Object>> list(@RequestAttribute(Principal.ATTR) Principal principal, @PathVariable long wid) {
+    public Object list(@RequestAttribute(Principal.ATTR) Principal principal,
+                       @PathVariable long wid,
+                       @RequestParam(required = false) Integer page,
+                       @RequestParam(defaultValue = "10") int page_size) {
+        if (page != null) {
+            return transfers.listTasksPaged(principal, wid, page, page_size);
+        }
         return transfers.listTasks(principal, wid);
     }
 

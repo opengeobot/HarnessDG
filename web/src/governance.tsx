@@ -13,7 +13,6 @@ import {
 } from 'lucide-react'
 import {
   api,
-  Card,
   date,
   datasetKindLabels,
   DictOptionsMap,
@@ -24,12 +23,14 @@ import {
   LlmTestResult,
   MasterDataModel,
   modalityLabels,
+  PageResponse,
   states,
 } from './api'
+import { DatasetPicker } from './datasetPicker'
 import { EtlStudio } from './etlStudio'
 import { MasterModelsPanel } from './masterModels'
 import { GovernanceSkillsPanel } from './governanceSkills'
-import { Modal } from './shared'
+import { Modal, Pagination } from './shared'
 
 export function GovernancePage({
   workspaceId,
@@ -44,10 +45,15 @@ export function GovernancePage({
   const [studioPresetSkill, setStudioPresetSkill] = useState<GovernanceSkill | null>(null)
   const [providers, setProviders] = useState<GovernanceProvider[]>([])
   const [jobs, setJobs] = useState<GovernanceJob[]>([])
-  const [datasets, setDatasets] = useState<Card[]>([])
+  const [jobsTotal, setJobsTotal] = useState(0)
+  const [jobPage, setJobPage] = useState(1)
+  const [jobPageSize, setJobPageSize] = useState(10)
   const [options, setOptions] = useState<DictOptionsMap>({})
   const [models, setModels] = useState<MasterDataModel[]>([])
+  const [modelsTotal, setModelsTotal] = useState(0)
   const [skills, setSkills] = useState<GovernanceSkill[]>([])
+  const [skillsTotal, setSkillsTotal] = useState(0)
+  const [dsRefreshKey, setDsRefreshKey] = useState(0)
   const [llmStatus, setLlmStatus] = useState<LlmStatus | null>(null)
   const [llmTest, setLlmTest] = useState<LlmTestResult | null>(null)
   const [testingLlm, setTestingLlm] = useState(false)
@@ -67,34 +73,52 @@ export function GovernancePage({
   const [notice, setNotice] = useState('')
   const [busyId, setBusyId] = useState('')
 
+  async function loadJobs(overridePage?: number, overrideSize?: number) {
+    const jq = new URLSearchParams({
+      job_type: jobTypeFilter,
+      state: jobStateFilter,
+      q: jobSearch,
+      page: String(overridePage ?? jobPage),
+      page_size: String(overrideSize ?? jobPageSize),
+    })
+    const res = await api<PageResponse<GovernanceJob>>(`/workspaces/${workspaceId}/ai/governance/jobs?${jq}`)
+    setJobs(res.items)
+    setJobsTotal(res.total)
+    if (res.page !== (overridePage ?? jobPage)) setJobPage(res.page)
+  }
+
   async function loadAll() {
     setError('')
     try {
-      const jq = new URLSearchParams({ job_type: jobTypeFilter, state: jobStateFilter, q: jobSearch })
-      const [p, j, d, o, m, s, ls] = await Promise.all([
+      const [p, o, m, s, ls] = await Promise.all([
         api<GovernanceProvider[]>(`/workspaces/${workspaceId}/ai/governance/providers`),
-        api<GovernanceJob[]>(`/workspaces/${workspaceId}/ai/governance/jobs?${jq}`),
-        api<Card[]>(`/workspaces/${workspaceId}/datasets`),
         api<DictOptionsMap>(`/workspaces/${workspaceId}/dictionaries/options`),
         api<MasterDataModel[]>(`/workspaces/${workspaceId}/ai/master-models`),
         api<GovernanceSkill[]>(`/workspaces/${workspaceId}/ai/skills`),
         api<LlmStatus>(`/workspaces/${workspaceId}/ai/llm/status`),
+        loadJobs(),
       ])
       setProviders(p)
-      setJobs(j)
-      setDatasets(d.filter((x) => !x.archived))
       setOptions(o)
       setModels(m)
+      setModelsTotal(m.length)
       setSkills(s)
+      setSkillsTotal(s.length)
       setLlmStatus(ls)
+      setDsRefreshKey((n) => n + 1)
     } catch (e) {
       setError((e as Error).message)
     }
   }
 
   useEffect(() => {
+    setJobPage(1)
     loadAll()
-  }, [workspaceId, jobTypeFilter, jobStateFilter])
+  }, [workspaceId])
+
+  useEffect(() => {
+    loadJobs().catch((e) => setError((e as Error).message))
+  }, [jobTypeFilter, jobStateFilter, jobPage, jobPageSize])
 
   async function runJob(jobId: string) {
     setBusyId(jobId)
@@ -212,13 +236,13 @@ export function GovernancePage({
           AI 加工工作台 (ETL)
         </button>
         <button className={subTab === 'jobs' ? 'active' : ''} onClick={() => setSubTab('jobs')}>
-          治理任务维护 <span>{jobs.length}</span>
+          治理任务维护 <span>{jobsTotal}</span>
         </button>
         <button className={subTab === 'models' ? 'active' : ''} onClick={() => setSubTab('models')}>
-          主数据建模 (MDM) <span>{models.length}</span>
+          主数据建模 (MDM) <span>{modelsTotal}</span>
         </button>
         <button className={subTab === 'skills' ? 'active' : ''} onClick={() => setSubTab('skills')}>
-          治理技能库 (SKILL) <span>{skills.length}</span>
+          治理技能库 (SKILL) <span>{skillsTotal}</span>
         </button>
         <button className={subTab === 'llm' ? 'active' : ''} onClick={() => setSubTab('llm')}>
           大模型与引擎
@@ -232,11 +256,11 @@ export function GovernancePage({
         <EtlStudio
           workspaceId={workspaceId}
           canEdit={canEdit}
-          datasets={datasets}
           models={models}
           skills={skills}
           options={options}
           llmConfigured={!!llmStatus?.configured}
+          refreshKey={dsRefreshKey}
           presetSkill={studioPresetSkill}
           onClearPreset={() => setStudioPresetSkill(null)}
           onJobCompleted={() => { loadAll() }}
@@ -289,12 +313,26 @@ export function GovernancePage({
                 }}
               />
             </div>
-            <select aria-label="治理模式筛选" value={jobTypeFilter} onChange={(e) => setJobTypeFilter(e.target.value)}>
+            <select
+              aria-label="治理模式筛选"
+              value={jobTypeFilter}
+              onChange={(e) => {
+                setJobTypeFilter(e.target.value)
+                setJobPage(1)
+              }}
+            >
               <option value="">全部治理模式</option>
               <option value="DERIVED_DATASET">模式一：派生数据集</option>
               <option value="MASTER_DATA">模式二：主题主数据集</option>
             </select>
-            <select aria-label="任务状态筛选" value={jobStateFilter} onChange={(e) => setJobStateFilter(e.target.value)}>
+            <select
+              aria-label="任务状态筛选"
+              value={jobStateFilter}
+              onChange={(e) => {
+                setJobStateFilter(e.target.value)
+                setJobPage(1)
+              }}
+            >
               <option value="">全部状态</option>
               <option value="DRAFT">草稿</option>
               <option value="QUEUED">排队中</option>
@@ -303,17 +341,18 @@ export function GovernancePage({
               <option value="FAILED">失败</option>
               <option value="CANCELLED">已取消</option>
             </select>
-            <button onClick={loadAll}>查询</button>
+            <button onClick={() => { setJobPage(1); loadJobs(1).catch((e) => setError((e as Error).message)) }}>查询</button>
           </div>
 
           <section className="card">
             <div className="cardHead">
-              <strong>治理任务维护列表（{jobs.length}）</strong>
+              <strong>治理任务维护列表（{jobsTotal}）</strong>
               <small className="muted">支持查看 AI 执行轨迹、编辑重跑、复制任务、沉淀为可共享 SKILL 与删除草稿。</small>
             </div>
             {jobs.length ? (
-              <div className="scroll">
-                <table>
+              <>
+                <div className="scroll">
+                  <table>
                   <thead>
                     <tr>
                       <th>任务编号 / 名称</th>
@@ -427,7 +466,18 @@ export function GovernancePage({
                     })}
                   </tbody>
                 </table>
-              </div>
+                </div>
+                <Pagination
+                  page={jobPage}
+                  pageSize={jobPageSize}
+                  total={jobsTotal}
+                  unit="条任务"
+                  onChange={(nextPage, nextSize) => {
+                    setJobPage(nextSize !== jobPageSize ? 1 : nextPage)
+                    setJobPageSize(nextSize)
+                  }}
+                />
+              </>
             ) : (
               <div className="blank">
                 <b>暂无 AI 数据治理任务</b>
@@ -444,6 +494,7 @@ export function GovernancePage({
           canEdit={canEdit}
           options={options}
           onOpenDataset={onOpenDataset}
+          onTotalChange={setModelsTotal}
         />
       )}
 
@@ -452,6 +503,7 @@ export function GovernancePage({
           workspaceId={workspaceId}
           canEdit={canEdit}
           providers={providers}
+          onTotalChange={setSkillsTotal}
           onUseSkill={(skill) => {
             if (skill.etl_steps_template && skill.etl_steps_template.length > 0) {
               setStudioPresetSkill(skill)
@@ -542,7 +594,6 @@ export function GovernancePage({
           mode={jobModal.mode}
           editing={jobModal.editing}
           presetSkill={jobModal.presetSkill}
-          datasets={datasets}
           providers={providers.filter((p) => p.supported_job_types.includes(jobModal.mode))}
           models={models.filter((m) => !!m.published_version_id)}
           skills={skills.filter((s) => s.state === 'PUBLISHED' && (s.applicable_mode === 'BOTH' || s.applicable_mode === jobModal.mode))}
@@ -739,7 +790,6 @@ function GovernanceJobModal({
   mode,
   editing,
   presetSkill,
-  datasets,
   providers,
   models,
   skills,
@@ -752,7 +802,6 @@ function GovernanceJobModal({
   mode: 'DERIVED_DATASET' | 'MASTER_DATA'
   editing?: GovernanceJob
   presetSkill?: GovernanceSkill
-  datasets: Card[]
   providers: GovernanceProvider[]
   models: MasterDataModel[]
   skills: GovernanceSkill[]
@@ -816,10 +865,6 @@ function GovernanceJobModal({
       setMasterDomain(mm.master_domain)
       setEntityKeyField(mm.entity_key_field)
     }
-  }
-
-  function toggleDs(did: number) {
-    setSelectedDs((prev) => (prev.includes(did) ? prev.filter((x) => x !== did) : [...prev, did]))
   }
 
   async function submit(e: FormEvent) {
@@ -959,16 +1004,15 @@ function GovernanceJobModal({
         )}
 
         <div className="fieldBlock">
-          <span className="fieldLabel">选择源数据集（可多选，已选 {selectedDs.length} 项）</span>
-          <div className="fieldChecklist">
-            {datasets.map((d) => (
-              <label key={d.dataset_id} className="checkLine">
-                <input type="checkbox" checked={selectedDs.includes(d.dataset_id)} onChange={() => toggleDs(d.dataset_id)} />
-                <span><b>{d.title}</b> <code>{d.slug}</code> · {d.rows} 行</span>
-              </label>
-            ))}
-            {!datasets.length && <span className="muted">当前工作区暂无可用源数据集</span>}
-          </div>
+          <span className="fieldLabel">选择源数据集（可多选，支持多维筛选，已选 {selectedDs.length} 项）</span>
+          <DatasetPicker
+            workspaceId={workspaceId}
+            options={options}
+            selectedIds={selectedDs}
+            compact
+            defaultPageSize={6}
+            onChange={(ids) => setSelectedDs(ids)}
+          />
         </div>
 
         <label>

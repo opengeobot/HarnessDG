@@ -146,7 +146,12 @@ public class MasterDataModelService implements WorkspaceSeedContributor {
     }
 
     public List<Map<String, Object>> listModels(Principal actor, long wid) {
+        return listModels(actor, wid, "");
+    }
+
+    public List<Map<String, Object>> listModels(Principal actor, long wid, String q) {
         auth.requireWorkspaceMember(actor, wid);
+        String kw = q == null ? "" : q.strip().toLowerCase(Locale.ROOT);
         return repo.listModels(wid).stream().map(raw -> {
             var m = new LinkedHashMap<>(raw);
             Object attrObj = m.get("published_attributes") != null ? m.get("published_attributes") : m.get("draft_attributes");
@@ -155,6 +160,14 @@ public class MasterDataModelService implements WorkspaceSeedContributor {
             m.put("published_attributes", parseJson(m.get("published_attributes"), List.of()));
             m.remove("draft_attributes");
             return (Map<String, Object>) m;
+        }).filter(m -> {
+            if (kw.isEmpty()) return true;
+            String hay = (Objects.toString(m.get("name"), "") + " "
+                    + Objects.toString(m.get("code"), "") + " "
+                    + Objects.toString(m.get("master_domain"), "") + " "
+                    + Objects.toString(m.get("entity_key_field"), "") + " "
+                    + Objects.toString(m.get("description"), "")).toLowerCase(Locale.ROOT);
+            return hay.contains(kw);
         }).toList();
     }
 

@@ -7,8 +7,9 @@ import {
   MasterDataModel,
   MasterDataModelVersion,
   MasterModelAttribute,
+  PageResponse,
 } from './api'
-import { Modal } from './shared'
+import { Modal, Pagination, useClientPagination } from './shared'
 
 type ModelDetail = {
   model: MasterDataModel
@@ -24,25 +25,47 @@ export function MasterModelsPanel({
   canEdit,
   options,
   onOpenDataset,
+  onTotalChange,
 }: {
   workspaceId: number
   canEdit: boolean
   options: DictOptionsMap
   onOpenDataset: (did: number, rid?: number) => void
+  onTotalChange?: (total: number) => void
 }) {
   const [models, setModels] = useState<MasterDataModel[]>([])
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [detail, setDetail] = useState<ModelDetail | null>(null)
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [showCreate, setShowCreate] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
-  async function loadList() {
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(search.trim())
+      setPage(1)
+    }, 200)
+    return () => clearTimeout(t)
+  }, [search])
+
+  async function loadList(overridePage?: number, overrideSize?: number) {
     setError('')
     try {
-      const list = await api<MasterDataModel[]>(`/workspaces/${workspaceId}/ai/master-models`)
-      setModels(list)
+      const params = new URLSearchParams({
+        page: String(overridePage ?? page),
+        page_size: String(overrideSize ?? pageSize),
+      })
+      if (debouncedSearch) params.set('q', debouncedSearch)
+      const res = await api<PageResponse<MasterDataModel>>(`/workspaces/${workspaceId}/ai/master-models?${params}`)
+      setModels(res.items)
+      setTotal(res.total)
+      if (!debouncedSearch) onTotalChange?.(res.total)
+      if (res.page !== (overridePage ?? page)) setPage(res.page)
     } catch (e) {
       setError((e as Error).message)
     }
@@ -62,8 +85,12 @@ export function MasterModelsPanel({
   useEffect(() => {
     setSelectedId(null)
     setDetail(null)
-    loadList()
+    setPage(1)
   }, [workspaceId])
+
+  useEffect(() => {
+    loadList()
+  }, [workspaceId, debouncedSearch, page, pageSize])
 
   if (selectedId && detail) {
     return (
@@ -86,12 +113,7 @@ export function MasterModelsPanel({
     )
   }
 
-  const filtered = models.filter((m) =>
-    [m.name, m.code, m.master_domain, m.entity_key_field, m.description]
-      .join(' ')
-      .toLowerCase()
-      .includes(search.trim().toLowerCase()),
-  )
+  const filtered = models
 
   return (
     <div className="pageStack">
@@ -117,54 +139,66 @@ export function MasterModelsPanel({
 
       <section className="card">
         <div className="cardHead">
-          <strong>主数据模型目录（{filtered.length}）</strong>
+          <strong>主数据模型目录（{total}）</strong>
           <small className="muted">主题主数据集（MDM）遵循已发布模型版本，支持属性维护、AI 辅助建模与版本追溯。</small>
         </div>
         {filtered.length ? (
-          <div className="scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>模型名称 / 编码</th>
-                  <th>主题域</th>
-                  <th>实体主键</th>
-                  <th>已发布 / 草稿版本</th>
-                  <th>属性数</th>
-                  <th>引用数据集 / 任务</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((m) => (
-                  <tr key={m.id}>
-                    <td>
-                      <b>{m.name}</b>
-                      <small><code>{m.code}</code></small>
-                    </td>
-                    <td><span className="metaPill cat">{m.master_domain}</span></td>
-                    <td><code>{m.entity_key_field}</code></td>
-                    <td>
-                      {m.published_version ? (
-                        <span className="pill mint">v{m.published_version} · 已发布</span>
-                      ) : (
-                        <span className="pill neutral">未发布</span>
-                      )}
-                      {m.draft_version && (
-                        <span className="pill amber" style={{ marginLeft: 6 }}>v{m.draft_version} · 草稿</span>
-                      )}
-                    </td>
-                    <td>{m.attribute_count ?? 0}</td>
-                    <td>{m.usage_dataset_count ?? 0} 数据集 / {m.usage_job_count ?? 0} 任务</td>
-                    <td className="nowrap">
-                      <button className="compactBtn" onClick={() => loadDetail(m.id)}>
-                        维护模型与版本
-                      </button>
-                    </td>
+          <>
+            <div className="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>模型名称 / 编码</th>
+                    <th>主题域</th>
+                    <th>实体主键</th>
+                    <th>已发布 / 草稿版本</th>
+                    <th>属性数</th>
+                    <th>引用数据集 / 任务</th>
+                    <th>操作</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {filtered.map((m) => (
+                    <tr key={m.id}>
+                      <td>
+                        <b>{m.name}</b>
+                        <small><code>{m.code}</code></small>
+                      </td>
+                      <td><span className="metaPill cat">{m.master_domain}</span></td>
+                      <td><code>{m.entity_key_field}</code></td>
+                      <td>
+                        {m.published_version ? (
+                          <span className="pill mint">v{m.published_version} · 已发布</span>
+                        ) : (
+                          <span className="pill neutral">未发布</span>
+                        )}
+                        {m.draft_version && (
+                          <span className="pill amber" style={{ marginLeft: 6 }}>v{m.draft_version} · 草稿</span>
+                        )}
+                      </td>
+                      <td>{m.attribute_count ?? 0}</td>
+                      <td>{m.usage_dataset_count ?? 0} 数据集 / {m.usage_job_count ?? 0} 任务</td>
+                      <td className="nowrap">
+                        <button className="compactBtn" onClick={() => loadDetail(m.id)}>
+                          维护模型与版本
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <Pagination
+              page={page}
+              pageSize={pageSize}
+              total={total}
+              unit="个模型"
+              onChange={(nextPage, nextSize) => {
+                setPage(nextSize !== pageSize ? 1 : nextPage)
+                setPageSize(nextSize)
+              }}
+            />
+          </>
         ) : (
           <div className="blank">
             <b>暂无主数据模型</b>
@@ -295,6 +329,8 @@ function ModelDetailView({
   onOpenDataset: (did: number, rid?: number) => void
 }) {
   const { model, versions, datasets, jobs } = detail
+  const dsPager = useClientPagination(datasets, 10)
+  const verPager = useClientPagination(versions, 10)
   const [activeVerId, setActiveVerId] = useState<number>(versions[0]?.id || 0)
   const [subTab, setSubTab] = useState<'attrs' | 'rules' | 'history'>('attrs')
   const [publishOpen, setPublishOpen] = useState(false)
@@ -705,7 +741,7 @@ function ModelDetailView({
                   <tr><th>版本</th><th>状态</th><th>主键</th><th>属性数</th><th>规范摘要</th><th>变更说明</th><th>发布时间</th></tr>
                 </thead>
                 <tbody>
-                  {versions.map((v) => (
+                  {verPager.pageItems.map((v) => (
                     <tr key={v.id}>
                       <td><b>v{v.version}</b></td>
                       <td>
@@ -723,29 +759,33 @@ function ModelDetailView({
                 </tbody>
               </table>
             </div>
+            <Pagination page={verPager.page} pageSize={verPager.pageSize} total={verPager.total} unit="个版本" onChange={verPager.onPageChange} />
           </section>
 
           <section className="card">
             <div className="cardHead"><strong>受约束的主数据集（{datasets.length}）与治理任务（{jobs.length}）</strong></div>
             {datasets.length ? (
-              <div className="scroll">
-                <table>
-                  <thead><tr><th>主数据集</th><th>唯一标识</th><th>绑定模型版本</th></tr></thead>
-                  <tbody>
-                    {datasets.map((d) => (
-                      <tr key={d.dataset_id}>
-                        <td>
-                          <button className="textLink" onClick={() => onOpenDataset(d.dataset_id, d.revision_id)}>
-                            {d.title}
-                          </button>
-                        </td>
-                        <td><code>{d.slug}</code></td>
-                        <td>v{d.model_version ?? '?'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <>
+                <div className="scroll">
+                  <table>
+                    <thead><tr><th>主数据集</th><th>唯一标识</th><th>绑定模型版本</th></tr></thead>
+                    <tbody>
+                      {dsPager.pageItems.map((d) => (
+                        <tr key={d.dataset_id}>
+                          <td>
+                            <button className="textLink" onClick={() => onOpenDataset(d.dataset_id, d.revision_id)}>
+                              {d.title}
+                            </button>
+                          </td>
+                          <td><code>{d.slug}</code></td>
+                          <td>v{d.model_version ?? '?'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <Pagination page={dsPager.page} pageSize={dsPager.pageSize} total={dsPager.total} unit="个数据集" onChange={dsPager.onPageChange} />
+              </>
             ) : (
               <div className="blank">尚无主数据集绑定此模型。可在「治理任务维护 → 构建主题主数据集」中选择本模型。</div>
             )}

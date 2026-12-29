@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.harnessdg.auth.service.AuthService;
 import io.harnessdg.common.exception.ApiError;
 import io.harnessdg.common.model.Card;
+import io.harnessdg.common.model.PageResult;
 import io.harnessdg.common.model.Principal;
 import io.harnessdg.common.service.AuditService;
 import io.harnessdg.common.service.LocalLakeStore;
@@ -684,6 +685,18 @@ public class TransferService {
     public List<Map<String, Object>> listTasks(Principal actor, long wid) {
         Set<String> roles = auth.requireWorkspaceMember(actor, wid);
         return repo.listTasks(wid, roles.contains("reviewer"), actor.userId());
+    }
+
+    public Map<String, Object> listTasksPaged(Principal actor, long wid, int page, int pageSize) {
+        Set<String> roles = auth.requireWorkspaceMember(actor, wid);
+        boolean all = roles.contains("reviewer");
+        int safeSize = PageResult.clampPageSize(pageSize, 10, 100);
+        long total = repo.countTasks(wid, all, actor.userId());
+        int totalPages = PageResult.totalPages(total, safeSize);
+        int safePage = Math.min(PageResult.clampPage(page), totalPages);
+        int offset = (safePage - 1) * safeSize;
+        var items = repo.listTasksPaged(wid, all, actor.userId(), safeSize, offset);
+        return PageResult.of(items, total, safePage, safeSize);
     }
 
     public Map<String, Object> getTaskDetail(Principal actor, long wid, UUID tid) {

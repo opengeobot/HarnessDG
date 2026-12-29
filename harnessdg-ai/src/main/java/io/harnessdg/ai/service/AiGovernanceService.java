@@ -8,6 +8,7 @@ import io.harnessdg.ai.spi.AiGovernanceProvider;
 import io.harnessdg.auth.service.AuthService;
 import io.harnessdg.common.exception.ApiError;
 import io.harnessdg.common.model.Card;
+import io.harnessdg.common.model.PageResult;
 import io.harnessdg.common.model.Principal;
 import io.harnessdg.common.service.AuditService;
 import io.harnessdg.common.service.StorageService;
@@ -102,6 +103,25 @@ public class AiGovernanceService {
         String st = state == null ? "" : state.strip().toUpperCase(Locale.ROOT);
         String kw = q == null ? "" : q.strip().toLowerCase(Locale.ROOT);
         return repo.listJobs(wid, jt, st, kw, "%" + kw + "%").stream().map(this::normalizeJob).toList();
+    }
+
+    public Map<String, Object> listJobsPaged(Principal actor, long wid, String jobType, String state, String q,
+                                             int page, int pageSize) {
+        Set<String> roles = auth.requireWorkspaceMember(actor, wid);
+        int safeSize = PageResult.clampPageSize(pageSize, 10, 100);
+        if (!datasets.canSeeDrafts(roles) && !roles.contains("reader")) {
+            return PageResult.of(List.of(), 0L, 1, safeSize);
+        }
+        String jt = jobType == null ? "" : jobType.strip().toUpperCase(Locale.ROOT);
+        String st = state == null ? "" : state.strip().toUpperCase(Locale.ROOT);
+        String kw = q == null ? "" : q.strip().toLowerCase(Locale.ROOT);
+        long total = repo.countJobs(wid, jt, st, kw, "%" + kw + "%");
+        int totalPages = PageResult.totalPages(total, safeSize);
+        int safePage = Math.min(PageResult.clampPage(page), totalPages);
+        int offset = (safePage - 1) * safeSize;
+        var items = repo.listJobsPaged(wid, jt, st, kw, "%" + kw + "%", safeSize, offset)
+                .stream().map(this::normalizeJob).toList();
+        return PageResult.of(items, total, safePage, safeSize);
     }
 
     public Map<String, Object> getJob(Principal actor, long wid, UUID jobId) {

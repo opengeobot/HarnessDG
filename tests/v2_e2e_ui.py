@@ -596,27 +596,60 @@ def main() -> None:
             page.get_by_role("button", name="提交审核").click()
             page.wait_for_selector("text=待审核", timeout=10000)
 
-            # Catalog filters, sort & state tabs
+            # Catalog filters, sort, state tabs & pagination
             page.locator("nav.subNav").get_by_role("button", name="数据集目录").click()
             page.wait_for_selector("h1:has-text('数据集目录')", timeout=10000)
             page.get_by_label("搜索数据集").fill("地表覆盖")
             page.wait_for_selector("text=地表覆盖E2E样本", timeout=5000)
             page.get_by_label("搜索数据集").fill("")
+            page.get_by_label("标签").wait_for(state="visible", timeout=5000)
             page.get_by_label("排序").select_option("rows")
             page.get_by_label("排序").select_option("updated")
             page.locator("nav.tabs").get_by_role("button", name="待审核").click()
             page.wait_for_selector("text=地表覆盖E2E样本", timeout=5000)
             page.locator("nav.tabs").get_by_role("button", name="全部").click()
+            page.wait_for_selector(".paginationBar", timeout=10000)
             shot(page, "06_catalog.png")
 
             # ==================== V2.2 & V2.3 AI Governance Hub (5 sub-tabs) ====================
             page.locator("nav.subNav").get_by_role("button", name="AI 治理").click()
             page.wait_for_selector("h1:has-text('AI 数据治理与主数据中心')", timeout=10000)
 
-            # 0) V2.3 4-Step No-Code AI Multimodal ETL Studio
+            # 0) V2.3 4-Step No-Code AI Multimodal ETL Studio + Multi-Dimensional DatasetPicker
             page.wait_for_selector("button.etlStepTab:has-text('1. 选源与智能探查')", timeout=10000)
+            page.wait_for_selector(".dsPicker", timeout=10000)
+            page.wait_for_selector(".dsPicker .paginationBar", timeout=10000)
+            # Test real non-empty empty-result search + reset flow
+            page.get_by_label("筛选源数据集名称").fill("__NO_SUCH_DATASET_XYZ__")
+            page.wait_for_selector("text=未找到符合筛选条件的源数据集", timeout=10000)
+            page.locator(".dsPicker").get_by_role("button", name="清除筛选").click()
+            page.wait_for_selector(".dsPickerRow", timeout=10000)
+            # Test real modality filter + fuzzy search + check chip persistence
+            page.get_by_label("按模态筛选源数据集").select_option(label="表格")
+            page.wait_for_selector(".dsPickerRow", timeout=10000)
+            page.get_by_label("按模态筛选源数据集").select_option("")
+            page.get_by_label("筛选源数据集名称").fill("地表覆盖")
+            page.wait_for_selector(".dsPickerRow:has-text('地表覆盖E2E样本')", timeout=10000)
+            page.locator(".dsPicker .fieldChecklist input[type='checkbox']").first.check()
+            page.wait_for_selector(".dsPickerChip", timeout=5000)
+            # If the row exposes a clickable tag badge, verify tag filtering works too
+            tag_btn = page.locator(".dsPickerTagBtn")
+            if tag_btn.count() > 0:
+                chosen_tag = tag_btn.first.inner_text().strip()
+                tag_btn.first.click()
+                page.wait_for_function(
+                    "(t) => document.querySelector(\"select[aria-label='按标签筛选源数据集']\").value === t",
+                    arg=chosen_tag,
+                    timeout=5000,
+                )
+            assert_no_overflow(page, "etl-picker-filtered-1440")
+            shot(page, "30_dataset_picker_filtered.png")
+            page.locator(".dsPicker").get_by_role("button", name="重置筛选").click()
+            page.wait_for_selector(".dsPickerRow", timeout=10000)
+            # Confirm cross-filter selected chip persists!
+            assert page.locator(".dsPickerChip").count() >= 1, "Selected dataset chip must persist after resetting filters"
+
             page.locator(".recipeCard").first.click()
-            page.locator(".fieldChecklist input[type='checkbox']").first.check()
             page.get_by_role("button", name="智能探查多模态数据").click()
             page.wait_for_selector("h2:has-text('多模态探查与质量诊断结果')", timeout=20000)
             assert_no_overflow(page, "etl-step1-1440")
@@ -682,7 +715,7 @@ def main() -> None:
             assert_no_overflow(page, "mdm-detail-1440")
             shot(page, "21_master_data_models.png")
 
-            # 3) Governance SKILL library tab — verify 4 platform skills, create custom SKILL
+            # 3) Governance SKILL library tab — verify 4 platform skills, create custom SKILL, test pagination
             page.locator("nav.govSubTabs").get_by_role("button", name="治理技能库 (SKILL)").click()
             page.wait_for_selector("text=multi-source-clean-dedup", timeout=10000)
             page.wait_for_selector("text=mdm-subject-golden-record", timeout=10000)
@@ -693,18 +726,27 @@ def main() -> None:
             ds.get_by_role("button", name="保存 SKILL").click()
             page.wait_for_selector("dialog[open]", state="hidden", timeout=10000)
             page.wait_for_selector("text=E2E自定义清洗技能", timeout=10000)
+            page.wait_for_selector(".paginationBar", timeout=10000)
+            page.locator(".paginationBar").get_by_label("每页条数").select_option("6")
+            page.wait_for_function("() => document.querySelectorAll('.skillCard').length === 6", timeout=10000)
+            page.locator(".paginationBar").get_by_role("button", name="下一页").click()
+            page.wait_for_selector(".paginationBar button.active:has-text('2')", timeout=10000)
+            page.locator(".paginationBar").get_by_label("每页条数").select_option("12")
+            page.wait_for_selector(".paginationBar button.active:has-text('1')", timeout=10000)
             assert_no_overflow(page, "skills-1440")
             shot(page, "22_governance_skills.png")
 
-            # 4) Governance Task Maintenance tab — Mode 1 & Mode 2 (bound to MDM + SKILL)
+            # 4) Governance Task Maintenance tab — Mode 1 & Mode 2 (bound to MDM + SKILL + DatasetPicker)
             page.locator("nav.govSubTabs").get_by_role("button", name="治理任务维护").click()
             page.wait_for_selector("button:has-text('发起派生数据集治理')", timeout=10000)
 
             page.get_by_role("button", name="发起派生数据集治理").click()
             dg1 = page.locator("dialog[open]")
+            dg1.wait_for(state="visible", timeout=5000)
+            dg1.locator(".dsPickerRow input[type='checkbox']").first.wait_for(state="visible", timeout=10000)
             dg1.get_by_placeholder("例如 多源融合观测集").fill("E2E多源派生汇总集")
-            for idx_cb in range(min(2, dg1.locator(".fieldChecklist input[type='checkbox']").count())):
-                dg1.locator(".fieldChecklist input[type='checkbox']").nth(idx_cb).check()
+            for idx_cb in range(min(2, dg1.locator(".dsPickerRow input[type='checkbox']").count())):
+                dg1.locator(".dsPickerRow input[type='checkbox']").nth(idx_cb).check()
             dg1.get_by_role("button", name="创建治理任务").click()
             page.wait_for_selector("dialog[open]", state="hidden", timeout=90000)
             page.wait_for_selector("text=E2E多源派生汇总集", timeout=10000)
@@ -715,11 +757,13 @@ def main() -> None:
 
             page.get_by_role("button", name="构建主题主数据集").click()
             dg2 = page.locator("dialog[open]")
+            dg2.locator(".dsPickerRow input[type='checkbox']").first.wait_for(state="visible", timeout=10000)
             dg2.get_by_placeholder("例如 受试者黄金主数据集").fill("E2E受试者主数据集")
-            dg2.locator(".fieldChecklist input[type='checkbox']").first.check()
+            dg2.locator(".dsPickerRow input[type='checkbox']").first.check()
             dg2.get_by_role("button", name="创建治理任务").click()
             page.wait_for_selector("dialog[open]", state="hidden", timeout=90000)
             page.wait_for_selector("text=E2E受试者主数据集", timeout=10000)
+            page.wait_for_selector(".paginationBar", timeout=10000)
             assert_no_overflow(page, "governance-1440")
             shot(page, "18_ai_governance.png")
 
@@ -861,9 +905,14 @@ def main() -> None:
             page.get_by_role("button", name="恢复", exact=True).click()
             page.wait_for_selector("button:has-text('归档'):not(:has-text('归档库'))", timeout=10000)
 
-            # Audit log
+            # Audit log (server-side pagination + search/outcome filters)
             page.locator("nav.subNav").get_by_role("button", name="审计日志").click()
             page.wait_for_selector("h1:has-text('审计日志')", timeout=10000)
+            page.wait_for_selector(".paginationBar", timeout=10000)
+            page.get_by_label("结果筛选").select_option("SUCCESS")
+            page.wait_for_selector("table tbody tr", timeout=10000)
+            page.get_by_label("结果筛选").select_option("")
+            page.wait_for_selector(".paginationBar", timeout=10000)
             assert_no_overflow(page, "audit-1440")
             shot(page, "12_review_audit.png")
 

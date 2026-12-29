@@ -341,6 +341,29 @@ public class TransferRepository {
                 """, wid, all, userId);
     }
 
+    public long countTasks(long wid, boolean all, long userId) {
+        Long n = db.queryForObject("""
+                SELECT count(*) FROM upload_task t
+                WHERE t.workspace_id = ? AND (? OR t.created_by = ?)
+                """, Long.class, wid, all, userId);
+        return n == null ? 0L : n;
+    }
+
+    public List<Map<String, Object>> listTasksPaged(long wid, boolean all, long userId, int limit, int offset) {
+        return db.queryForList("""
+                SELECT t.*, d.slug AS dataset_slug, r.number AS revision_number,
+                       u.display_name AS creator_name,
+                       (SELECT count(*) FROM transfer_object o WHERE o.task_id=t.id) AS object_count,
+                       (SELECT count(*) FROM transfer_object o WHERE o.task_id=t.id AND o.state IN ('COMPLETE','VERIFIED')) AS objects_done
+                FROM upload_task t
+                JOIN dataset d ON d.id = t.dataset_id
+                JOIN revision r ON r.id = t.revision_id
+                JOIN app_user u ON u.id = t.created_by
+                WHERE t.workspace_id = ? AND (? OR t.created_by = ?)
+                ORDER BY t.created_at DESC LIMIT ? OFFSET ?
+                """, wid, all, userId, limit, offset);
+    }
+
     public Map<String, Object> findTaskDetail(UUID tid, long wid) {
         return db.queryForMap("""
                 SELECT t.*, d.slug AS dataset_slug, r.number AS revision_number, u.display_name AS creator_name

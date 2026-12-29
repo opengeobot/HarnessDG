@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useState } from 'react'
 import { Plus } from 'lucide-react'
-import { api, roleLabels, Workspace, WorkspaceRole } from './api'
-import { Modal, StateBadge } from './shared'
+import { api, PageResponse, roleLabels, Workspace, WorkspaceRole } from './api'
+import { Modal, Pagination, StateBadge } from './shared'
 
 type AdminUser = {
   id: number
@@ -23,7 +23,11 @@ export function AdminPage({
   onWorkspacesChange: () => void
 }) {
   const [users, setUsers] = useState<AdminUser[]>([])
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
   const [q, setQ] = useState('')
+  const [debouncedQ, setDebouncedQ] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [createUserOpen, setCreateUserOpen] = useState(false)
@@ -34,11 +38,25 @@ export function AdminPage({
   const [roleIsAdmin, setRoleIsAdmin] = useState(false)
   const [oneTimeLink, setOneTimeLink] = useState<{ title: string; url: string }>()
 
-  async function loadUsers() {
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedQ(q.trim())
+      setPage(1)
+    }, 200)
+    return () => clearTimeout(t)
+  }, [q])
+
+  async function loadUsers(overridePage?: number, overrideSize?: number) {
     setError('')
     try {
-      const list = await api<AdminUser[]>(`/users?q=${encodeURIComponent(q)}`)
-      setUsers(list)
+      const p = overridePage ?? page
+      const s = overrideSize ?? pageSize
+      const res = await api<PageResponse<AdminUser>>(
+        `/users?q=${encodeURIComponent(debouncedQ)}&page=${p}&page_size=${s}`,
+      )
+      setUsers(res.items)
+      setTotal(res.total)
+      if (res.page !== p) setPage(res.page)
     } catch (e) {
       setError((e as Error).message)
     }
@@ -46,7 +64,7 @@ export function AdminPage({
 
   useEffect(() => {
     loadUsers()
-  }, [q])
+  }, [debouncedQ, page, pageSize])
 
   function openRoles(u: AdminUser, wsId?: number) {
     const wid = wsId || workspaces[0]?.id || 0
@@ -181,6 +199,20 @@ export function AdminPage({
             </tbody>
           </table>
         </div>
+        {users.length ? (
+          <Pagination
+            page={page}
+            pageSize={pageSize}
+            total={total}
+            unit="个账号"
+            onChange={(nextPage, nextSize) => {
+              setPage(nextSize !== pageSize ? 1 : nextPage)
+              setPageSize(nextSize)
+            }}
+          />
+        ) : (
+          <div className="blank">暂无匹配账号</div>
+        )}
       </section>
 
       {createUserOpen && (

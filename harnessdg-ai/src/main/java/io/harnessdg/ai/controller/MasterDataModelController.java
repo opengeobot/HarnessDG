@@ -1,6 +1,7 @@
 package io.harnessdg.ai.controller;
 
 import io.harnessdg.ai.service.MasterDataModelService;
+import io.harnessdg.common.model.PageResult;
 import io.harnessdg.common.model.Principal;
 import java.util.*;
 import org.springframework.web.bind.annotation.*;
@@ -15,9 +16,16 @@ public class MasterDataModelController {
     }
 
     @GetMapping
-    public List<Map<String, Object>> listMasterModels(@RequestAttribute(Principal.ATTR) Principal principal,
-                                                      @PathVariable long wid) {
-        return mdm.listModels(principal, wid);
+    public Object listMasterModels(@RequestAttribute(Principal.ATTR) Principal principal,
+                                   @PathVariable long wid,
+                                   @RequestParam(defaultValue = "") String q,
+                                   @RequestParam(required = false) Integer page,
+                                   @RequestParam(defaultValue = "10") int page_size) {
+        var list = mdm.listModels(principal, wid, q);
+        if (page != null) {
+            return PageResult.slice(list, page, page_size, 10, 100);
+        }
+        return list;
     }
 
     @PostMapping

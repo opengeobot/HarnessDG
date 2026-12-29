@@ -1,6 +1,7 @@
 package io.harnessdg.ai.controller;
 
 import io.harnessdg.ai.service.GovernanceSkillService;
+import io.harnessdg.common.model.PageResult;
 import io.harnessdg.common.model.Principal;
 import java.util.*;
 import org.springframework.http.HttpHeaders;
@@ -18,14 +19,20 @@ public class GovernanceSkillController {
     }
 
     @GetMapping
-    public List<Map<String, Object>> listSkills(@RequestAttribute(Principal.ATTR) Principal principal,
-                                                @PathVariable long wid,
-                                                @RequestParam(defaultValue = "") String q,
-                                                @RequestParam(defaultValue = "") String category,
-                                                @RequestParam(defaultValue = "") String mode,
-                                                @RequestParam(defaultValue = "") String state,
-                                                @RequestParam(defaultValue = "all") String scope) {
-        return skills.listSkills(principal, wid, q, category, mode, state, scope);
+    public Object listSkills(@RequestAttribute(Principal.ATTR) Principal principal,
+                             @PathVariable long wid,
+                             @RequestParam(defaultValue = "") String q,
+                             @RequestParam(defaultValue = "") String category,
+                             @RequestParam(defaultValue = "") String mode,
+                             @RequestParam(defaultValue = "") String state,
+                             @RequestParam(defaultValue = "all") String scope,
+                             @RequestParam(required = false) Integer page,
+                             @RequestParam(defaultValue = "12") int page_size) {
+        var list = skills.listSkills(principal, wid, q, category, mode, state, scope);
+        if (page != null) {
+            return PageResult.slice(list, page, page_size, 12, 100);
+        }
+        return list;
     }
 
     @PostMapping

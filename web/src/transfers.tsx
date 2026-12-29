@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { api, date, size, taskStates } from './api'
+import { api, date, PageResponse, size, taskStates } from './api'
+import { Pagination, useClientPagination } from './shared'
 
 type TaskRow = {
   id: string
@@ -104,16 +105,25 @@ export function DataLakeDiagram() {
 
 export function TransfersPage({ workspaceId }: { workspaceId: number }) {
   const [tasks, setTasks] = useState<TaskRow[]>([])
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
   const [selectedId, setSelectedId] = useState<string>()
   const [detail, setDetail] = useState<TaskDetail>()
   const [errors, setErrors] = useState<{ stage: string; path: string; line_num?: number; code: string; message: string }[]>([])
   const [tab, setTab] = useState<'progress' | 'errors' | 'receipt'>('progress')
   const [errMsg, setErrMsg] = useState('')
+  const objPager = useClientPagination(detail?.objects || [], 10)
+  const errPager = useClientPagination(errors, 10)
 
-  async function loadList() {
+  async function loadList(overridePage?: number, overrideSize?: number) {
     try {
-      const list = await api<TaskRow[]>(`/workspaces/${workspaceId}/transfers`)
-      setTasks(list)
+      const p = overridePage ?? page
+      const s = overrideSize ?? pageSize
+      const res = await api<PageResponse<TaskRow>>(`/workspaces/${workspaceId}/transfers?page=${p}&page_size=${s}`)
+      setTasks(res.items)
+      setTotal(res.total)
+      if (res.page !== p) setPage(res.page)
     } catch (e) {
       setErrMsg((e as Error).message)
     }
@@ -134,8 +144,12 @@ export function TransfersPage({ workspaceId }: { workspaceId: number }) {
   }
 
   useEffect(() => {
-    loadList()
+    setPage(1)
   }, [workspaceId])
+
+  useEffect(() => {
+    loadList()
+  }, [workspaceId, page, pageSize])
 
   if (selectedId && detail) {
     const t = detail.task
@@ -214,7 +228,7 @@ export function TransfersPage({ workspaceId }: { workspaceId: number }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {detail.objects.map((o) => (
+                    {objPager.pageItems.map((o) => (
                       <tr key={o.id}>
                         <td>{o.display_name}</td>
                         <td>{o.kind === 'PACK' ? '小文件打包' : o.part_count > 1 ? '分块' : '单文件'}</td>
@@ -231,6 +245,7 @@ export function TransfersPage({ workspaceId }: { workspaceId: number }) {
                   </tbody>
                 </table>
               </div>
+              <Pagination page={objPager.page} pageSize={objPager.pageSize} total={objPager.total} unit="个对象" onChange={objPager.onPageChange} />
             </section>
           </>
         )}
@@ -249,7 +264,7 @@ export function TransfersPage({ workspaceId }: { workspaceId: number }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {errors.map((e, i) => (
+                  {errPager.pageItems.map((e, i) => (
                     <tr key={i}>
                       <td>{e.stage}</td>
                       <td>{e.path || '—'}</td>
@@ -263,7 +278,11 @@ export function TransfersPage({ workspaceId }: { workspaceId: number }) {
                 </tbody>
               </table>
             </div>
-            {!errors.length && <div className="blank">暂无失败明细</div>}
+            {errors.length ? (
+              <Pagination page={errPager.page} pageSize={errPager.pageSize} total={errPager.total} unit="条错误" onChange={errPager.onPageChange} />
+            ) : (
+              <div className="blank">暂无失败明细</div>
+            )}
           </section>
         )}
 
@@ -346,7 +365,20 @@ export function TransfersPage({ workspaceId }: { workspaceId: number }) {
             </tbody>
           </table>
         </div>
-        {!tasks.length && <div className="blank">暂无传输任务。使用客户端 SDK 执行 hdg push 后将在此显示实时进度。</div>}
+        {tasks.length ? (
+          <Pagination
+            page={page}
+            pageSize={pageSize}
+            total={total}
+            unit="条任务"
+            onChange={(nextPage, nextSize) => {
+              setPage(nextSize !== pageSize ? 1 : nextPage)
+              setPageSize(nextSize)
+            }}
+          />
+        ) : (
+          <div className="blank">暂无传输任务。使用客户端 SDK 执行 hdg push 后将在此显示实时进度。</div>
+        )}
       </section>
       <section className="card pad">
         <h2 style={{ marginBottom: 14 }}>数据湖入湖架构</h2>

@@ -23,10 +23,15 @@ public class AiGovernanceController {
     }
 
     @GetMapping("/jobs")
-    public List<Map<String, Object>> jobs(@RequestAttribute(Principal.ATTR) Principal principal, @PathVariable long wid,
-                                          @RequestParam(defaultValue = "") String job_type,
-                                          @RequestParam(defaultValue = "") String state,
-                                          @RequestParam(defaultValue = "") String q) {
+    public Object jobs(@RequestAttribute(Principal.ATTR) Principal principal, @PathVariable long wid,
+                       @RequestParam(defaultValue = "") String job_type,
+                       @RequestParam(defaultValue = "") String state,
+                       @RequestParam(defaultValue = "") String q,
+                       @RequestParam(required = false) Integer page,
+                       @RequestParam(defaultValue = "10") int page_size) {
+        if (page != null) {
+            return governance.listJobsPaged(principal, wid, job_type, state, q, page, page_size);
+        }
         return governance.listJobs(principal, wid, job_type, state, q);
     }
 

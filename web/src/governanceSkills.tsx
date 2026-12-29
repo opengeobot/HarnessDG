@@ -1,8 +1,8 @@
 import { FormEvent, useEffect, useState } from 'react'
 import { Copy, Download, Eye, Play, Plus, Trash2 } from 'lucide-react'
-import { api, GovernanceProvider, GovernanceSkill, modalityLabels } from './api'
+import { api, GovernanceProvider, GovernanceSkill, modalityLabels, PageResponse } from './api'
 import { RichMarkdown } from './datasetIntro'
-import { Modal } from './shared'
+import { Modal, Pagination } from './shared'
 
 const modeLabels: Record<string, string> = {
   DERIVED_DATASET: '派生数据集',
@@ -15,13 +15,18 @@ export function GovernanceSkillsPanel({
   canEdit,
   providers,
   onUseSkill,
+  onTotalChange,
 }: {
   workspaceId: number
   canEdit: boolean
   providers: GovernanceProvider[]
   onUseSkill: (skill: GovernanceSkill) => void
+  onTotalChange?: (total: number) => void
 }) {
   const [skills, setSkills] = useState<GovernanceSkill[]>([])
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(12)
   const [search, setSearch] = useState('')
   const [modeFilter, setModeFilter] = useState('')
   const [scopeFilter, setScopeFilter] = useState('all')
@@ -30,20 +35,33 @@ export function GovernanceSkillsPanel({
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
-  async function loadSkills() {
+  async function loadSkills(overridePage?: number, overrideSize?: number) {
     setError('')
     try {
-      const q = new URLSearchParams({ q: search, mode: modeFilter, scope: scopeFilter })
-      const list = await api<GovernanceSkill[]>(`/workspaces/${workspaceId}/ai/skills?${q}`)
-      setSkills(list)
+      const q = new URLSearchParams({
+        q: search,
+        mode: modeFilter,
+        scope: scopeFilter,
+        page: String(overridePage ?? page),
+        page_size: String(overrideSize ?? pageSize),
+      })
+      const res = await api<PageResponse<GovernanceSkill>>(`/workspaces/${workspaceId}/ai/skills?${q}`)
+      setSkills(res.items)
+      setTotal(res.total)
+      if (!search.trim() && !modeFilter && scopeFilter === 'all') onTotalChange?.(res.total)
+      if (res.page !== (overridePage ?? page)) setPage(res.page)
     } catch (e) {
       setError((e as Error).message)
     }
   }
 
   useEffect(() => {
-    loadSkills()
+    setPage(1)
   }, [workspaceId, modeFilter, scopeFilter])
+
+  useEffect(() => {
+    loadSkills()
+  }, [workspaceId, modeFilter, scopeFilter, page, pageSize])
 
   async function doAction(path: string, method: string, okMsg: string, body?: unknown) {
     setError('')
@@ -85,7 +103,10 @@ export function GovernanceSkillsPanel({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') loadSkills()
+              if (e.key === 'Enter') {
+                setPage(1)
+                loadSkills(1)
+              }
             }}
           />
         </div>
@@ -100,7 +121,7 @@ export function GovernanceSkillsPanel({
           <option value="platform">平台共享技能</option>
           <option value="workspace">当前工作区技能</option>
         </select>
-        <button onClick={loadSkills}>搜索</button>
+        <button onClick={() => { setPage(1); loadSkills(1) }}>搜索</button>
         {canEdit && (
           <button className="primary" onClick={() => setEditing('new')}>
             <Plus size={15} /> 新建治理 SKILL
@@ -109,7 +130,8 @@ export function GovernanceSkillsPanel({
       </div>
 
       {skills.length ? (
-        <div className="skillGrid">
+        <>
+          <div className="skillGrid">
           {skills.map((s) => (
             <div className="card skillCard" key={s.id}>
               <div className="skillCardHead">
@@ -199,7 +221,21 @@ export function GovernanceSkillsPanel({
               </div>
             </div>
           ))}
-        </div>
+          </div>
+          <div className="card paginationCard">
+            <Pagination
+              page={page}
+              pageSize={pageSize}
+              total={total}
+              unit="个技能"
+              pageSizeOptions={[6, 12, 24]}
+              onChange={(nextPage, nextSize) => {
+                setPage(nextSize !== pageSize ? 1 : nextPage)
+                setPageSize(nextSize)
+              }}
+            />
+          </div>
+        </>
       ) : (
         <div className="card blank">
           <b>暂无匹配的治理 SKILL</b>
