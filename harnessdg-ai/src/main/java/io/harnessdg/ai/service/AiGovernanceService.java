@@ -20,6 +20,7 @@ import java.nio.file.Path;
 import java.util.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import static io.harnessdg.common.exception.ApiError.check;
 
 @Service
@@ -33,13 +34,14 @@ public class AiGovernanceService {
     private final TransferService transfers;
     private final MasterDataModelService mdm;
     private final GovernanceSkillService skills;
+    private final TransactionTemplate tx;
     private final ObjectMapper mapper;
     private final Map<String, AiGovernanceProvider> providers = new LinkedHashMap<>();
 
     public AiGovernanceService(AiGovernanceRepository repo, AuthService auth, AuditService audit, DatasetService datasets,
                                StorageService store, WorkerRunner worker, TransferService transfers,
                                MasterDataModelService mdm, GovernanceSkillService skills,
-                               ObjectMapper mapper, List<AiGovernanceProvider> providerBeans) {
+                               TransactionTemplate tx, ObjectMapper mapper, List<AiGovernanceProvider> providerBeans) {
         this.repo = repo;
         this.auth = auth;
         this.audit = audit;
@@ -49,6 +51,7 @@ public class AiGovernanceService {
         this.transfers = transfers;
         this.mdm = mdm;
         this.skills = skills;
+        this.tx = tx;
         this.mapper = mapper;
         for (var p : providerBeans) {
             if ("multimodal_etl_engine".equals(p.key())) providers.put(p.key(), p);
@@ -153,101 +156,103 @@ public class AiGovernanceService {
         return normalizedSources;
     }
 
-    @Transactional
     @SuppressWarnings("unchecked")
     public Map<String, Object> createJob(Principal actor, long wid, Map<String, Object> body) {
-        auth.requireWorkspaceRole(actor, wid, "editor");
-        String jobType = Objects.toString(body.get("job_type"), "DERIVED_DATASET").strip().toUpperCase(Locale.ROOT);
-        check(Set.of("DERIVED_DATASET", "MASTER_DATA").contains(jobType), "治理模式无效，仅支持 DERIVED_DATASET 或 MASTER_DATA");
-        String name = Card.clean(Objects.toString(body.get("name"), ""), 120);
-        check(!name.isEmpty(), "请输入治理任务名称");
-        String desc = Card.clean(Objects.toString(body.get("description"), ""), 1000);
-        String aiPrompt = Card.clean(Objects.toString(body.get("ai_prompt"), ""), 4000);
+        UUID jobId = tx.execute(status -> {
+            auth.requireWorkspaceRole(actor, wid, "editor");
+            String jobType = Objects.toString(body.get("job_type"), "DERIVED_DATASET").strip().toUpperCase(Locale.ROOT);
+            check(Set.of("DERIVED_DATASET", "MASTER_DATA").contains(jobType), "治理模式无效，仅支持 DERIVED_DATASET 或 MASTER_DATA");
+            String name = Card.clean(Objects.toString(body.get("name"), ""), 120);
+            check(!name.isEmpty(), "请输入治理任务名称");
+            String desc = Card.clean(Objects.toString(body.get("description"), ""), 1000);
+            String aiPrompt = Card.clean(Objects.toString(body.get("ai_prompt"), ""), 4000);
 
-        Long skillId = body.get("skill_id") instanceof Number n ? n.longValue() : null;
-        Map<String, Object> skillSpec = skillId != null ? skills.resolveAccessibleSkillSpec(wid, skillId) : Map.of();
+            Long skillId = body.get("skill_id") instanceof Number n ? n.longValue() : null;
+            Map<String, Object> skillSpec = skillId != null ? skills.resolveAccessibleSkillSpec(wid, skillId) : Map.of();
 
-        String defaultProvider = "MASTER_DATA".equals(jobType) ? "builtin_master_entity" : "builtin_merge_clean";
-        if (!skillSpec.isEmpty() && skillSpec.get("recommended_provider") != null) {
-            defaultProvider = String.valueOf(skillSpec.get("recommended_provider"));
-        }
-        String providerKey = Objects.toString(body.get("provider_key"), defaultProvider).strip();
-        if (providerKey.isEmpty()) providerKey = defaultProvider;
-        AiGovernanceProvider provider = providers.get(providerKey);
-        check(provider != null, "未注册的 AI 治理扩展引擎：" + providerKey);
-        check(provider.supportedJobTypes().contains(jobType), "引擎 " + providerKey + " 不支持模式 " + jobType);
+            String defaultProvider = "MASTER_DATA".equals(jobType) ? "builtin_master_entity" : "builtin_merge_clean";
+            if (!skillSpec.isEmpty() && skillSpec.get("recommended_provider") != null) {
+                defaultProvider = String.valueOf(skillSpec.get("recommended_provider"));
+            }
+            String providerKey = Objects.toString(body.get("provider_key"), defaultProvider).strip();
+            if (providerKey.isEmpty()) providerKey = defaultProvider;
+            AiGovernanceProvider provider = providers.get(providerKey);
+            check(provider != null, "未注册的 AI 治理扩展引擎：" + providerKey);
+            check(provider.supportedJobTypes().contains(jobType), "引擎 " + providerKey + " 不支持模式 " + jobType);
 
-        Long modelVersionId = body.get("master_model_version_id") instanceof Number n ? n.longValue() : null;
-        Long modelId = null;
-        String masterDomain = Card.clean(Objects.toString(body.get("master_domain"), ""), 64);
-        String entityKeyField = Card.clean(Objects.toString(body.get("entity_key_field"), ""), 64);
-        if (modelVersionId != null) {
-            var mv = mdm.getPublishedVersionSpec(wid, modelVersionId);
-            modelId = ((Number) mv.get("master_model_id")).longValue();
-            masterDomain = Objects.toString(mv.get("master_domain"), masterDomain);
-            entityKeyField = Objects.toString(mv.get("entity_key_field"), entityKeyField);
-        }
-        if ("MASTER_DATA".equals(jobType)) {
-            check(!masterDomain.isEmpty(), "主题主数据集模式须选择主数据主题域或主数据模型");
-            check(!entityKeyField.isEmpty(), "主题主数据集模式须指定实体主键字段或主数据模型");
-        }
+            Long modelVersionId = body.get("master_model_version_id") instanceof Number n ? n.longValue() : null;
+            Long modelId = null;
+            String masterDomain = Card.clean(Objects.toString(body.get("master_domain"), ""), 64);
+            String entityKeyField = Card.clean(Objects.toString(body.get("entity_key_field"), ""), 64);
+            if (modelVersionId != null) {
+                var mv = mdm.getPublishedVersionSpec(wid, modelVersionId);
+                modelId = ((Number) mv.get("master_model_id")).longValue();
+                masterDomain = Objects.toString(mv.get("master_domain"), masterDomain);
+                entityKeyField = Objects.toString(mv.get("entity_key_field"), entityKeyField);
+            }
+            if ("MASTER_DATA".equals(jobType)) {
+                check(!masterDomain.isEmpty(), "主题主数据集模式须选择主数据主题域或主数据模型");
+                check(!entityKeyField.isEmpty(), "主题主数据集模式须指定实体主键字段或主数据模型");
+            }
 
-        List<Map<String, Object>> normalizedSources = normalizeSources(wid, body.get("source_inputs"));
+            List<Map<String, Object>> normalizedSources = normalizeSources(wid, body.get("source_inputs"));
 
-        String targetTitle = Card.clean(Objects.toString(body.get("target_title"), name), 100);
-        String targetCategory = Card.clean(Objects.toString(body.get("target_category"),
-                "MASTER_DATA".equals(jobType) ? "主题主数据" : "实验记录"), 64);
-        String targetModality = Card.clean(Objects.toString(body.get("target_modality"), "表格"), 40);
-        String targetTask = Card.clean(Objects.toString(body.get("target_task"),
-                "MASTER_DATA".equals(jobType) ? "实体主数据融合" : "多模态对齐"), 80);
-        String targetTags = Card.clean(Objects.toString(body.get("target_tags"),
-                "MASTER_DATA".equals(jobType) ? "主题主数据,多源融合,AI治理产物" : "AI治理产物,多源融合"), 200);
-        String targetLicense = Card.clean(Objects.toString(body.get("target_license"), "仅限内部科研"), 200);
-        String targetKind = "MASTER_DATA".equals(jobType) ? "MASTER_DATA" : "DERIVED";
-        String targetSlug = Card.clean(Objects.toString(body.get("target_slug"), ""), 96);
+            String targetTitle = Card.clean(Objects.toString(body.get("target_title"), name), 100);
+            String targetCategory = Card.clean(Objects.toString(body.get("target_category"),
+                    "MASTER_DATA".equals(jobType) ? "主题主数据" : "实验记录"), 64);
+            String targetModality = Card.clean(Objects.toString(body.get("target_modality"), "表格"), 40);
+            String targetTask = Card.clean(Objects.toString(body.get("target_task"),
+                    "MASTER_DATA".equals(jobType) ? "实体主数据融合" : "多模态对齐"), 80);
+            String targetTags = Card.clean(Objects.toString(body.get("target_tags"),
+                    "MASTER_DATA".equals(jobType) ? "主题主数据,多源融合,AI治理产物" : "AI治理产物,多源融合"), 200);
+            String targetLicense = Card.clean(Objects.toString(body.get("target_license"), "仅限内部科研"), 200);
+            String targetKind = "MASTER_DATA".equals(jobType) ? "MASTER_DATA" : "DERIVED";
+            String targetSlug = Card.clean(Objects.toString(body.get("target_slug"), ""), 96);
 
-        Card card = new Card(targetSlug, targetTitle, targetModality, targetCategory, targetTask,
-                desc.isEmpty() ? ("由 AI 治理任务「" + name + "」生成") : desc, "", "AI治理派生", targetLicense, targetTags);
-        var created = datasets.createDataset(actor, wid, card, null, targetKind, masterDomain, entityKeyField);
-        long targetDid = ((Number) created.get("id")).longValue();
-        long targetRid = ((Number) created.get("revision_id")).longValue();
+            Card card = new Card(targetSlug, targetTitle, targetModality, targetCategory, targetTask,
+                    desc.isEmpty() ? ("由 AI 治理任务「" + name + "」生成") : desc, "", "AI治理派生", targetLicense, targetTags);
+            var created = datasets.createDataset(actor, wid, card, null, targetKind, masterDomain, entityKeyField);
+            long targetDid = ((Number) created.get("id")).longValue();
+            long targetRid = ((Number) created.get("revision_id")).longValue();
 
-        if (modelId != null && modelVersionId != null) {
-            repo.bindDatasetMasterModel(targetDid, modelId, modelVersionId);
-        }
+            if (modelId != null && modelVersionId != null) {
+                repo.bindDatasetMasterModel(targetDid, modelId, modelVersionId);
+            }
 
-        Map<String, Object> pipelineSpec = new LinkedHashMap<>();
-        if (!skillSpec.isEmpty() && skillSpec.get("pipeline_template") instanceof Map<?, ?> tpl) {
-            pipelineSpec.putAll((Map<String, Object>) tpl);
-        }
-        if (body.get("pipeline_spec") instanceof Map<?, ?> ps) {
-            pipelineSpec.putAll((Map<String, Object>) ps);
-        }
+            Map<String, Object> pipelineSpec = new LinkedHashMap<>();
+            if (!skillSpec.isEmpty() && skillSpec.get("pipeline_template") instanceof Map<?, ?> tpl) {
+                pipelineSpec.putAll((Map<String, Object>) tpl);
+            }
+            if (body.get("pipeline_spec") instanceof Map<?, ?> ps) {
+                pipelineSpec.putAll((Map<String, Object>) ps);
+            }
 
-        List<Map<String, Object>> etlSteps = EtlOperatorCatalog.sanitizeSteps(body.get("etl_steps"));
-        if (etlSteps.isEmpty() && !skillSpec.isEmpty()) {
-            etlSteps = EtlOperatorCatalog.sanitizeSteps(skillSpec.get("etl_steps_template"));
-        }
-        List<String> sourceModalities = body.get("source_modalities") instanceof List<?> ml
-                ? ml.stream().map(String::valueOf).toList() : List.of();
-        String outputFormat = Objects.toString(body.get("output_format"),
-                Objects.toString(pipelineSpec.get("output_format"), "csv")).strip().toLowerCase(Locale.ROOT);
-        if (!Set.of("csv", "jsonl").contains(outputFormat)) outputFormat = "csv";
-        Long targetSchemaVersionId = body.get("target_schema_version_id") instanceof Number n ? n.longValue() : null;
+            List<Map<String, Object>> etlSteps = EtlOperatorCatalog.sanitizeSteps(body.get("etl_steps"));
+            if (etlSteps.isEmpty() && !skillSpec.isEmpty()) {
+                etlSteps = EtlOperatorCatalog.sanitizeSteps(skillSpec.get("etl_steps_template"));
+            }
+            List<String> sourceModalities = body.get("source_modalities") instanceof List<?> ml
+                    ? ml.stream().map(String::valueOf).toList() : List.of();
+            String outputFormat = Objects.toString(body.get("output_format"),
+                    Objects.toString(pipelineSpec.get("output_format"), "csv")).strip().toLowerCase(Locale.ROOT);
+            if (!Set.of("csv", "jsonl").contains(outputFormat)) outputFormat = "csv";
+            Long targetSchemaVersionId = body.get("target_schema_version_id") instanceof Number n ? n.longValue() : null;
 
-        UUID jobId = UUID.randomUUID();
-        String code = shortCode();
-        repo.insertJob(jobId, code, wid, jobType, name, desc, providerKey,
-                worker.toJson(normalizedSources), targetDid, targetRid, masterDomain, entityKeyField,
-                modelId, modelVersionId, skillId, aiPrompt, worker.toJson(pipelineSpec),
-                worker.toJson(sourceModalities), worker.toJson(etlSteps), outputFormat,
-                targetSchemaVersionId, actor.userId());
+            UUID id = UUID.randomUUID();
+            String code = shortCode();
+            repo.insertJob(id, code, wid, jobType, name, desc, providerKey,
+                    worker.toJson(normalizedSources), targetDid, targetRid, masterDomain, entityKeyField,
+                    modelId, modelVersionId, skillId, aiPrompt, worker.toJson(pipelineSpec),
+                    worker.toJson(sourceModalities), worker.toJson(etlSteps), outputFormat,
+                    targetSchemaVersionId, actor.userId());
 
-        if (skillId != null) skills.incrementUsage(skillId);
+            if (skillId != null) skills.incrementUsage(skillId);
 
-        audit.record(wid, targetDid, targetRid, actor, "ai_governance_create", "ai_governance_job",
-                jobId.toString(), null, "SUCCESS", code + " · " + jobType + " -> " + created.get("slug"),
-                Map.of("provider_key", providerKey, "source_count", normalizedSources.size()));
+            audit.record(wid, targetDid, targetRid, actor, "ai_governance_create", "ai_governance_job",
+                    id.toString(), null, "SUCCESS", code + " · " + jobType + " -> " + created.get("slug"),
+                    Map.of("provider_key", providerKey, "source_count", normalizedSources.size()));
+            return id;
+        });
 
         if (Boolean.TRUE.equals(body.get("auto_run"))) {
             return runJob(actor, wid, jobId);
@@ -463,144 +468,175 @@ public class AiGovernanceService {
         return rows.get(0);
     }
 
-    @Transactional
+    private record PreparedRun(
+            Map<String, Object> job,
+            long targetDid,
+            long targetRid,
+            String providerKey,
+            AiGovernanceProvider provider,
+            List<AiGovernanceProvider.SourceSlice> slices,
+            AiGovernanceProvider.GovernanceContext ctx
+    ) {}
+
     public Map<String, Object> runJob(Principal actor, long wid, UUID jobId) {
         auth.requireWorkspaceRole(actor, wid, "editor");
-        var job = repo.lockJob(jobId, wid);
-        long targetDid = ((Number) job.get("target_dataset_id")).longValue();
-        long targetRid = ((Number) job.get("target_revision_id")).longValue();
-        String targetState = repo.findRevisionState(targetRid);
-        if (!"DRAFT".equals(targetState)) {
-            throw new ApiError(409, "TARGET_NOT_DRAFT", "目标数据集版本已脱离草稿态（" + targetState + "），请点击「复制」生成新任务再执行");
-        }
-
-        String providerKey = (String) job.get("provider_key");
-        AiGovernanceProvider provider = providers.get(providerKey);
-        if (provider == null) throw new ApiError(422, "PROVIDER_NOT_FOUND", "找不到治理引擎：" + providerKey);
-
-        repo.setJobRunning(jobId);
-        try {
-            List<Map<String, Object>> sourceInputs = mapper.readValue(
-                    Objects.toString(job.get("source_inputs"), "[]"), new TypeReference<>() {});
-            Map<String, Object> pipelineSpec = mapper.readValue(
-                    Objects.toString(job.get("pipeline_spec"), "{}"), new TypeReference<>() {});
-            List<Map<String, Object>> etlSteps = mapper.readValue(
-                    Objects.toString(job.get("etl_steps"), "[]"), new TypeReference<>() {});
-            String outputFormat = Objects.toString(job.get("output_format"), "csv");
-
-            Map<String, Object> skillSpec = job.get("skill_id") instanceof Number n
-                    ? skills.resolveAccessibleSkillSpec(wid, n.longValue()) : Map.of();
-            Map<String, Object> masterModelSpec = job.get("master_model_version_id") instanceof Number n
-                    ? mdm.getPublishedVersionSpec(wid, n.longValue()) : Map.of();
-
-            List<AiGovernanceProvider.SourceSlice> slices = new ArrayList<>();
-            for (var src : sourceInputs) {
-                long sDid = ((Number) src.get("dataset_id")).longValue();
-                long sRid = ((Number) src.get("revision_id")).longValue();
-                String sSlug = Objects.toString(src.get("slug"), "ds-" + sDid);
-                String sTitle = Objects.toString(src.get("title"), sSlug);
-                int sVer = ((Number) src.get("version_number")).intValue();
-                @SuppressWarnings("unchecked")
-                Map<String, String> fieldMappings = src.get("field_mappings") instanceof Map<?, ?> fm
-                        ? convertStringMap((Map<Object, Object>) fm) : Map.of();
-
-                List<Map<String, Object>> mappedRows = new ArrayList<>();
-                for (String json : repo.listRevisionRows(sRid, 20000)) {
-                    Map<String, Object> row = mapper.readValue(json, new TypeReference<>() {});
-                    if (!fieldMappings.isEmpty()) {
-                        Map<String, Object> renamed = new LinkedHashMap<>();
-                        for (var e : row.entrySet()) {
-                            renamed.put(fieldMappings.getOrDefault(e.getKey(), e.getKey()), e.getValue());
-                        }
-                        mappedRows.add(renamed);
-                    } else {
-                        mappedRows.add(row);
-                    }
-                }
-                slices.add(new AiGovernanceProvider.SourceSlice(sDid, sSlug, sTitle, sRid, sVer, mappedRows));
+        // Phase A: lock job, validate state, load context, mark RUNNING (commits before provider execution)
+        PreparedRun prep = tx.execute(status -> {
+            var job = repo.lockJob(jobId, wid);
+            long targetDid = ((Number) job.get("target_dataset_id")).longValue();
+            long targetRid = ((Number) job.get("target_revision_id")).longValue();
+            String targetState = repo.findRevisionState(targetRid);
+            if (!"DRAFT".equals(targetState)) {
+                throw new ApiError(409, "TARGET_NOT_DRAFT", "目标数据集版本已脱离草稿态（" + targetState + "），请点击「复制」生成新任务再执行");
             }
+            String providerKey = (String) job.get("provider_key");
+            AiGovernanceProvider provider = providers.get(providerKey);
+            if (provider == null) throw new ApiError(422, "PROVIDER_NOT_FOUND", "找不到治理引擎：" + providerKey);
 
-            var ctx = new AiGovernanceProvider.GovernanceContext(
-                    jobId, (String) job.get("code"), (String) job.get("job_type"), (String) job.get("name"),
-                    Objects.toString(job.get("master_domain"), ""),
-                    Objects.toString(job.get("entity_key_field"), ""),
-                    pipelineSpec, slices,
-                    Objects.toString(job.get("ai_prompt"), ""),
-                    skillSpec, masterModelSpec,
-                    wid, etlSteps, outputFormat, Map.of()
-            );
-            var res = provider.execute(ctx);
+            repo.setJobRunning(jobId);
+            try {
+                List<Map<String, Object>> sourceInputs = mapper.readValue(
+                        Objects.toString(job.get("source_inputs"), "[]"), new TypeReference<>() {});
+                Map<String, Object> pipelineSpec = mapper.readValue(
+                        Objects.toString(job.get("pipeline_spec"), "{}"), new TypeReference<>() {});
+                List<Map<String, Object>> etlSteps = mapper.readValue(
+                        Objects.toString(job.get("etl_steps"), "[]"), new TypeReference<>() {});
+                String outputFormat = Objects.toString(job.get("output_format"), "csv");
 
+                Map<String, Object> skillSpec = job.get("skill_id") instanceof Number n
+                        ? skills.resolveAccessibleSkillSpec(wid, n.longValue()) : Map.of();
+                Map<String, Object> masterModelSpec = job.get("master_model_version_id") instanceof Number n
+                        ? mdm.getPublishedVersionSpec(wid, n.longValue()) : Map.of();
+
+                List<AiGovernanceProvider.SourceSlice> slices = new ArrayList<>();
+                for (var src : sourceInputs) {
+                    long sDid = ((Number) src.get("dataset_id")).longValue();
+                    long sRid = ((Number) src.get("revision_id")).longValue();
+                    String sSlug = Objects.toString(src.get("slug"), "ds-" + sDid);
+                    String sTitle = Objects.toString(src.get("title"), sSlug);
+                    int sVer = ((Number) src.get("version_number")).intValue();
+                    @SuppressWarnings("unchecked")
+                    Map<String, String> fieldMappings = src.get("field_mappings") instanceof Map<?, ?> fm
+                            ? convertStringMap((Map<Object, Object>) fm) : Map.of();
+
+                    List<Map<String, Object>> mappedRows = new ArrayList<>();
+                    for (String json : repo.listRevisionRows(sRid, 20000)) {
+                        Map<String, Object> row = mapper.readValue(json, new TypeReference<>() {});
+                        if (!fieldMappings.isEmpty()) {
+                            Map<String, Object> renamed = new LinkedHashMap<>();
+                            for (var e : row.entrySet()) {
+                                renamed.put(fieldMappings.getOrDefault(e.getKey(), e.getKey()), e.getValue());
+                            }
+                            mappedRows.add(renamed);
+                        } else {
+                            mappedRows.add(row);
+                        }
+                    }
+                    slices.add(new AiGovernanceProvider.SourceSlice(sDid, sSlug, sTitle, sRid, sVer, mappedRows));
+                }
+
+                var ctx = new AiGovernanceProvider.GovernanceContext(
+                        jobId, (String) job.get("code"), (String) job.get("job_type"), (String) job.get("name"),
+                        Objects.toString(job.get("master_domain"), ""),
+                        Objects.toString(job.get("entity_key_field"), ""),
+                        pipelineSpec, slices,
+                        Objects.toString(job.get("ai_prompt"), ""),
+                        skillSpec, masterModelSpec,
+                        wid, etlSteps, outputFormat, Map.of()
+                );
+                return new PreparedRun(job, targetDid, targetRid, providerKey, provider, slices, ctx);
+            } catch (ApiError ae) {
+                throw ae;
+            } catch (Exception ex) {
+                throw new ApiError(500, "GOVERNANCE_PREPARE_FAILED", "AI 治理任务准备失败：" + ex.getMessage());
+            }
+        });
+
+        try {
+            // Phase B: run provider & store raw output outside DB transaction (no lock held during LLM calls)
+            var res = prep.provider().execute(prep.ctx());
             if (res.externalPending()) {
-                repo.setJobQueued(jobId, worker.toJson(res.summary()), worker.toJson(res.traceSteps()));
+                tx.executeWithoutResult(status ->
+                        repo.setJobQueued(jobId, worker.toJson(res.summary()), worker.toJson(res.traceSteps())));
                 return getJob(actor, wid, jobId);
             }
 
             String outKind = "jsonl".equalsIgnoreCase(res.outputFormat()) ? "jsonl" : "csv";
             byte[] outBytes = res.csvBytes();
             int expectedRows = res.summary().get("output_rows") instanceof Number n ? n.intValue() : 0;
-            StorageService.StoredObject stored = null;
-            int rows = 0, missing = 0, dup = 0;
             String entryPath = "governed/" + res.filename();
+            StorageService.StoredObject stored = null;
             if (outBytes.length > 0) {
                 stored = store.storeDirect(wid, new ByteArrayInputStream(outBytes), outBytes.length);
-                Path rawPath = store.resolveVerified(stored.storageKey(), stored.sha256());
-                repo.insertAsset(stored.assetId(), wid, stored.storageKey(), stored.sha256(), stored.bytes(), outKind);
-
-                var inspected = worker.inspectStructuredAndStageRows(stored.assetId(), rawPath, outKind, "{}", "", null);
-                if (inspected.error() != null) {
-                    if (expectedRows > 0) {
-                        throw new ApiError(422, "OUTPUT_STAGE_ERROR", "治理产物入库校验失败：" + inspected.error());
-                    }
-                } else {
-                    rows = inspected.rows();
-                    missing = inspected.missing();
-                    dup = inspected.duplicates();
-                }
-                repo.updateAssetCounts(stored.assetId(), rows, missing, dup);
-                repo.upsertGovernedEntry(targetRid, stored.assetId(), entryPath, outKind);
             } else if (expectedRows > 0) {
                 throw new ApiError(422, "OUTPUT_STAGE_ERROR", "治理产物为空，但任务声明输出 " + expectedRows + " 行");
             }
+            final StorageService.StoredObject finalStored = stored;
 
-            // Zero-copy link curated non-tabular multimodal assets into target dataset revision
-            if (res.curatedAssets() != null) {
-                for (var ca : res.curatedAssets()) {
-                    repo.linkCuratedAsset(targetRid, ca.assetId(), ca.subset(), ca.split(), ca.path(), ca.modality(), ca.sampleId());
+            // Phase C: stage rows, update manifest/curated links/digest/lineage, mark SUCCEEDED atomically
+            tx.executeWithoutResult(status -> {
+                var job = prep.job();
+                long targetDid = prep.targetDid();
+                long targetRid = prep.targetRid();
+                int rows = 0, missing = 0, dup = 0;
+                if (finalStored != null) {
+                    Path rawPath = store.resolveVerified(finalStored.storageKey(), finalStored.sha256());
+                    repo.insertAsset(finalStored.assetId(), wid, finalStored.storageKey(), finalStored.sha256(), finalStored.bytes(), outKind);
+
+                    var inspected = worker.inspectStructuredAndStageRows(finalStored.assetId(), rawPath, outKind, "{}", "", null);
+                    if (inspected.error() != null) {
+                        if (expectedRows > 0) {
+                            throw new ApiError(422, "OUTPUT_STAGE_ERROR", "治理产物入库校验失败：" + inspected.error());
+                        }
+                    } else {
+                        rows = inspected.rows();
+                        missing = inspected.missing();
+                        dup = inspected.duplicates();
+                    }
+                    repo.updateAssetCounts(finalStored.assetId(), rows, missing, dup);
+                    repo.upsertGovernedEntry(targetRid, finalStored.assetId(), entryPath, outKind);
                 }
-            }
 
-            String newDigest = transfers.computeRevisionManifestDigest(targetRid);
-            repo.updateTargetRevisionAfterRun(targetRid, res.reportMarkdown(), newDigest);
+                // Zero-copy link curated non-tabular multimodal assets into target dataset revision
+                if (res.curatedAssets() != null) {
+                    for (var ca : res.curatedAssets()) {
+                        repo.linkCuratedAsset(targetRid, ca.assetId(), ca.subset(), ca.split(), ca.path(), ca.modality(), ca.sampleId());
+                    }
+                }
 
-            String relType = "MASTER_DATA".equals(job.get("job_type")) ? "MASTER_ENTITY_MERGE" : "DERIVED_FROM";
-            for (var s : slices) {
-                repo.insertLineage(wid, s.datasetId(), s.revisionId(), targetDid, targetRid, jobId, relType,
-                        job.get("code") + " · " + providerKey + " (" + s.rows().size() + " 行)");
-            }
+                String newDigest = transfers.computeRevisionManifestDigest(targetRid);
+                repo.updateTargetRevisionAfterRun(targetRid, res.reportMarkdown(), newDigest);
 
-            Map<String, Object> summary = new LinkedHashMap<>(res.summary());
-            summary.put("asset_id", stored == null ? "" : stored.assetId().toString());
-            summary.put("output_path", stored == null ? "" : entryPath);
-            summary.put("output_rows", rows);
-            summary.put("output_bytes", stored == null ? 0L : stored.bytes());
-            summary.put("manifest_digest", newDigest);
+                String relType = "MASTER_DATA".equals(job.get("job_type")) ? "MASTER_ENTITY_MERGE" : "DERIVED_FROM";
+                for (var s : prep.slices()) {
+                    repo.insertLineage(wid, s.datasetId(), s.revisionId(), targetDid, targetRid, jobId, relType,
+                            job.get("code") + " · " + prep.providerKey() + " (" + s.rows().size() + " 行)");
+                }
 
-            String qReportJson = worker.toJson(res.qualityReport() == null ? Map.of() : res.qualityReport());
-            String usedStepsJson = res.qualityReport() != null && res.qualityReport().get("etl_steps") instanceof List<?> usedSteps
-                    ? worker.toJson(usedSteps) : null;
-            String usedModsJson = res.qualityReport() != null && res.qualityReport().get("source_modalities") instanceof List<?> usedMods
-                    ? worker.toJson(usedMods) : null;
+                Map<String, Object> summary = new LinkedHashMap<>(res.summary());
+                summary.put("asset_id", finalStored == null ? "" : finalStored.assetId().toString());
+                summary.put("output_path", finalStored == null ? "" : entryPath);
+                summary.put("output_rows", rows);
+                summary.put("output_bytes", finalStored == null ? 0L : finalStored.bytes());
+                summary.put("manifest_digest", newDigest);
 
-            repo.setJobSucceeded(jobId, worker.toJson(summary), worker.toJson(res.traceSteps()),
-                    res.qualityScore(), qReportJson, usedStepsJson, usedModsJson, outKind);
-            audit.record(wid, targetDid, targetRid, actor, "ai_governance_run", "ai_governance_job",
-                    jobId.toString(), null, "SUCCESS", job.get("code") + " -> " + rows + " 行", summary);
+                String qReportJson = worker.toJson(res.qualityReport() == null ? Map.of() : res.qualityReport());
+                String usedStepsJson = res.qualityReport() != null && res.qualityReport().get("etl_steps") instanceof List<?> usedSteps
+                        ? worker.toJson(usedSteps) : null;
+                String usedModsJson = res.qualityReport() != null && res.qualityReport().get("source_modalities") instanceof List<?> usedMods
+                        ? worker.toJson(usedMods) : null;
+
+                repo.setJobSucceeded(jobId, worker.toJson(summary), worker.toJson(res.traceSteps()),
+                        res.qualityScore(), qReportJson, usedStepsJson, usedModsJson, outKind);
+                audit.record(wid, targetDid, targetRid, actor, "ai_governance_run", "ai_governance_job",
+                        jobId.toString(), null, "SUCCESS", job.get("code") + " -> " + rows + " 行", summary);
+            });
             return getJob(actor, wid, jobId);
         } catch (Exception ex) {
             String msg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
-            repo.setJobFailed(jobId, msg.substring(0, Math.min(1000, msg.length())));
-            throw ex instanceof ApiError ae ? ae : new ApiError(500, "GOVERNANCE_FAILED", "AI 治理任务执行失败：" + msg);
+            String safeMsg = msg.substring(0, Math.min(1000, msg.length()));
+            tx.executeWithoutResult(status -> repo.setJobFailed(jobId, safeMsg));
+            throw ex instanceof ApiError ae ? ae : new ApiError(500, "GOVERNANCE_FAILED", "AI 治理任务执行失败：" + safeMsg);
         }
     }
 
