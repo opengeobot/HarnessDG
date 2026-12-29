@@ -22,6 +22,7 @@ public class DatasetRepository {
                     SELECT DISTINCT ON (c.dataset_id) c.*
                     FROM catalog c
                     WHERE c.workspace_id = ?
+                      AND c.is_default_branch = true
                       AND (? OR (NOT c.archived AND c.state = 'PUBLISHED'))
                     ORDER BY c.dataset_id,
                              CASE WHEN ? THEN c.number ELSE (CASE WHEN c.state = 'PUBLISHED' THEN c.number ELSE -1 END) END DESC
@@ -101,6 +102,7 @@ public class DatasetRepository {
                     SELECT DISTINCT ON (c.dataset_id) c.dataset_id, c.archived, c.state
                     FROM catalog c
                     WHERE c.workspace_id = ?
+                      AND c.is_default_branch = true
                       AND (? OR (NOT c.archived AND c.state = 'PUBLISHED'))
                     ORDER BY c.dataset_id,
                              CASE WHEN ? THEN c.number ELSE (CASE WHEN c.state = 'PUBLISHED' THEN c.number ELSE -1 END) END DESC
@@ -122,6 +124,7 @@ public class DatasetRepository {
                     SELECT DISTINCT ON (c.dataset_id) c.dataset_id, c.archived, c.tags
                     FROM catalog c
                     WHERE c.workspace_id = ?
+                      AND c.is_default_branch = true
                       AND (? OR (NOT c.archived AND c.state = 'PUBLISHED'))
                     ORDER BY c.dataset_id,
                              CASE WHEN ? THEN c.number ELSE (CASE WHEN c.state = 'PUBLISHED' THEN c.number ELSE -1 END) END DESC
@@ -165,29 +168,52 @@ public class DatasetRepository {
                 """, Long.class, schemaVersionId, wid);
     }
 
+    public long insertBranch(long did, String name, Long headRevId, boolean isDefault, boolean isProtected,
+                             boolean isContrib, String policyJson, Long createdBy) {
+        return db.queryForObject("""
+                INSERT INTO dataset_branch(dataset_id, name, head_revision_id, is_default, is_protected, is_contrib,
+                    merge_policy_json, created_by)
+                VALUES (?,?,?,?,?,?,?::jsonb,?) RETURNING id
+                """, Long.class, did, name, headRevId, isDefault, isProtected, isContrib,
+                policyJson == null || policyJson.isBlank() ? "{}" : policyJson, createdBy);
+    }
+
+    public Map<String, Object> findDefaultBranch(long did) {
+        return db.queryForMap("SELECT * FROM dataset_branch WHERE dataset_id=? AND is_default=true", did);
+    }
+
+    public Map<String, Object> findBranchById(long did, long bid) {
+        return db.queryForMap("SELECT * FROM dataset_branch WHERE dataset_id=? AND id=?", did, bid);
+    }
+
     public long insertInitialRevision(long did, String title, String modality, String category, String task,
                                       String summary, String readmeMd, String source, String license, String tags,
                                       Long verifiedSvId, String specJson, String specDigest, long createdBy) {
-        return db.queryForObject("""
-                INSERT INTO revision(
-                    dataset_id, number, state, generation, title, modality, category, task, summary, readme_md,
-                    source, license, tags, schema_version_id, spec_snapshot, spec_digest, created_by
-                ) VALUES (?,1,'DRAFT',1,?,?,?,?,?,?,?,?,?, ?,?::jsonb,?,?) RETURNING id
-                """, Long.class, did, title, modality, category, task, summary, readmeMd,
-                source, license, tags, verifiedSvId, specJson, specDigest, createdBy);
+        long mainBranchId = ((Number) findDefaultBranch(did).get("id")).longValue();
+        return insertInitialRevision(did, mainBranchId, title, modality, category, task,
+                summary, readmeMd, source, license, tags, verifiedSvId, specJson, specDigest, "", createdBy);
     }
 
-    public Map<String, Object> findDataset(long did, long wid) {
-        return db.queryForMap("SELECT * FROM dataset WHERE id=? AND workspace_id=?", did, wid);
+    public long insertInitialRevision(long did, long branchId, String title, String modality, String category, String task,
+                                      String summary, String readmeMd, String source, String license, String tags,
+                                      Long verifiedSvId, String specJson, String specDigest, String commitDigest, long createdBy) {
+        return db.queryForObject("""
+                INSERT INTO revision(
+                    dataset_id, branch_id, number, state, generation, title, modality, category, task, summary, readme_md,
+                    source, license, tags, schema_version_id, spec_snapshot, spec_digest, commit_digest, commit_digest_version, created_by
+                ) VALUES (?,?,1,'DRAFT',1,?,?,?,?,?,?,?,?,?, ?,?::jsonb,?,?,'v3.0',?) RETURNING id
+                """, Long.class, did, branchId, title, modality, category, task, summary, readmeMd,
+                source, license, tags, verifiedSvId, specJson, specDigest, commitDigest == null ? "" : commitDigest, createdBy);
     }
 
     public List<Map<String, Object>> listDatasetVersions(long did, boolean showWorking) {
         return db.queryForList("""
                 SELECT r.id, r.number, r.state, r.generation, r.published_at, r.withdrawn_at, r.withdraw_reason,
-                       r.manifest_digest, r.spec_digest, r.parent_revision_id, r.rollback_from_revision_id,
-                       r.change_summary
+                       r.manifest_digest, r.spec_digest, r.commit_digest, r.parent_revision_id, r.rollback_from_revision_id,
+                       r.change_summary, b.id AS branch_id, b.name AS branch_name
                 FROM revision r
-                WHERE r.dataset_id = ? AND (? OR r.state = 'PUBLISHED')
+                JOIN dataset_branch b ON b.id = r.branch_id
+                WHERE r.dataset_id = ? AND b.is_default = true AND (? OR r.state = 'PUBLISHED')
                 ORDER BY r.number DESC
                 """, did, showWorking);
     }
@@ -195,7 +221,7 @@ public class DatasetRepository {
     public Map<String, Object> findCatalogRevision(long rid, long did, long wid, boolean showWorking) {
         return db.queryForMap("""
                 SELECT * FROM catalog WHERE id=? AND dataset_id=? AND workspace_id=?
-                  AND (? OR (NOT archived AND state='PUBLISHED'))
+                  AND (? OR (NOT archived AND state='PUBLISHED' AND is_default_branch = true AND NOT is_contrib_branch))
                 """, rid, did, wid, showWorking);
     }
 
@@ -205,9 +231,13 @@ public class DatasetRepository {
 
     public List<Map<String, Object>> listBriefVersions(long did, long wid, boolean showWorking) {
         return db.queryForList("""
-                SELECT r.id, r.number, r.state, r.generation, r.parent_revision_id
-                FROM revision r JOIN dataset d ON d.id=r.dataset_id
-                WHERE d.id=? AND d.workspace_id=? AND (? OR (NOT d.archived AND r.state='PUBLISHED'))
+                SELECT r.id, r.number, r.state, r.generation, r.parent_revision_id,
+                       b.id AS branch_id, b.name AS branch_name, r.commit_digest
+                FROM revision r
+                JOIN dataset d ON d.id=r.dataset_id
+                JOIN dataset_branch b ON b.id=r.branch_id
+                WHERE d.id=? AND d.workspace_id=? AND b.is_default = true
+                  AND (? OR (NOT d.archived AND r.state='PUBLISHED'))
                 ORDER BY r.number DESC
                 """, did, wid, showWorking);
     }
@@ -398,17 +428,22 @@ public class DatasetRepository {
     }
 
     public long forkRevision(long srcRid, int nextNum, Long rollbackFrom, String changeSummary, long actorId) {
-        return db.queryForObject("""
+        long newRid = db.queryForObject("""
                 INSERT INTO revision(
-                    dataset_id, number, state, generation, parent_revision_id, rollback_from_revision_id,
+                    dataset_id, branch_id, number, state, generation, parent_revision_id, rollback_from_revision_id,
                     title, modality, category, task, summary, readme_md, source, license, tags,
                     schema_version_id, spec_snapshot, spec_digest, manifest_digest, change_summary, created_by
                 )
-                SELECT dataset_id, ?, 'DRAFT', 1, id, ?,
+                SELECT dataset_id, branch_id, ?, 'DRAFT', 1, id, ?,
                        title, modality, category, task, summary, readme_md, source, license, tags,
                        schema_version_id, spec_snapshot, spec_digest, manifest_digest, ?, ?
                 FROM revision WHERE id=? RETURNING id
                 """, Long.class, nextNum, rollbackFrom, changeSummary, actorId, srcRid);
+        db.update("""
+                INSERT INTO revision_parent(revision_id, parent_revision_id, ordinal)
+                VALUES (?,?,1) ON CONFLICT DO NOTHING
+                """, newRid, srcRid);
+        return newRid;
     }
 
     public void copyManifestEntries(long newRid, long srcRid) {
@@ -445,12 +480,28 @@ public class DatasetRepository {
                 """, note, newGen, rid);
     }
 
-    public void publishRevision(long rid, String digest, long publishedBy) {
+    public void publishRevision(long rid, String digest, String commitDigest, long publishedBy) {
         db.update("""
-                UPDATE revision SET state='PUBLISHED', note='', manifest_digest=?,
+                UPDATE revision SET state='PUBLISHED', note='', manifest_digest=?, commit_digest=?, commit_digest_version='v3.0',
                 published_by=?, published_at=clock_timestamp(), updated_at=clock_timestamp()
                 WHERE id=?
-                """, digest, publishedBy, rid);
+                """, digest, commitDigest == null ? "" : commitDigest, publishedBy, rid);
+    }
+
+    public int updateBranchHeadCas(long branchId, Long expectedHead, Long newHead) {
+        return db.update("""
+                UPDATE dataset_branch SET head_revision_id=?, updated_at=clock_timestamp()
+                WHERE id=? AND head_revision_id IS NOT DISTINCT FROM ?
+                """, newHead, branchId, expectedHead);
+    }
+
+    public void updateBranchHead(long branchId, Long newHead) {
+        db.update("UPDATE dataset_branch SET head_revision_id=?, updated_at=clock_timestamp() WHERE id=?",
+                newHead, branchId);
+    }
+
+    public void updateRevisionCommitDigest(long rid, String commitDigest) {
+        db.update("UPDATE revision SET commit_digest=?, commit_digest_version='v3.0' WHERE id=?", commitDigest, rid);
     }
 
     public void setDefaultRevision(long did, long rid) {
@@ -466,12 +517,106 @@ public class DatasetRepository {
 
     public List<Long> findLatestPublishedRevision(long did) {
         return db.queryForList("""
-                SELECT id FROM revision WHERE dataset_id=? AND state='PUBLISHED' ORDER BY number DESC LIMIT 1
+                SELECT r.id FROM revision r JOIN dataset_branch b ON b.id = r.branch_id
+                WHERE r.dataset_id=? AND b.is_default=true AND r.state='PUBLISHED'
+                ORDER BY r.number DESC LIMIT 1
                 """, Long.class, did);
+    }
+
+    public List<Long> findLatestPublishedRevisionOnBranch(long branchId) {
+        return db.queryForList("""
+                SELECT id FROM revision WHERE branch_id=? AND state='PUBLISHED'
+                ORDER BY number DESC LIMIT 1
+                """, Long.class, branchId);
     }
 
     public void replaceDefaultRevision(long did, Long newDefault, long oldRid) {
         db.update("UPDATE dataset SET default_revision_id=? WHERE id=? AND default_revision_id=?", newDefault, did, oldRid);
+    }
+
+    public void propagateUpstreamStale(long wid, long sourceDid) {
+        db.update("""
+                UPDATE dataset_lineage
+                SET staleness_state='UPSTREAM_STALE', staleness_detected_at=now()
+                WHERE workspace_id=? AND source_dataset_id=?
+                  AND staleness_state <> 'UPSTREAM_WITHDRAWN'
+                """, wid, sourceDid);
+        db.update("""
+                UPDATE dataset_branch b
+                SET upstream_status='UPSTREAM_STALE', updated_at=now()
+                FROM dataset_lineage l
+                WHERE l.workspace_id=? AND l.source_dataset_id=?
+                  AND b.dataset_id = l.target_dataset_id
+                  AND b.upstream_status <> 'UPSTREAM_WITHDRAWN'
+                """, wid, sourceDid);
+    }
+
+    public void propagateUpstreamWithdrawn(long wid, long sourceDid, long withdrawnRid) {
+        db.update("""
+                UPDATE dataset_lineage
+                SET staleness_state='UPSTREAM_WITHDRAWN', staleness_detected_at=now()
+                WHERE workspace_id=? AND source_dataset_id=?
+                  AND (source_revision_id=? OR source_revision_id IS NULL)
+                """, wid, sourceDid, withdrawnRid);
+        db.update("""
+                UPDATE dataset_branch b
+                SET upstream_status='UPSTREAM_WITHDRAWN', updated_at=now()
+                FROM dataset_lineage l
+                WHERE l.workspace_id=? AND l.source_dataset_id=?
+                  AND (l.source_revision_id=? OR l.source_revision_id IS NULL)
+                  AND b.dataset_id = l.target_dataset_id
+                """, wid, sourceDid, withdrawnRid);
+    }
+
+    public int countWithdrawnDirectUpstreams(long wid, long targetDid) {
+        Integer n = db.queryForObject("""
+                SELECT count(*)
+                FROM dataset_lineage l
+                LEFT JOIN revision sr ON sr.id = l.source_revision_id
+                WHERE l.workspace_id=? AND l.target_dataset_id=?
+                  AND (l.staleness_state='UPSTREAM_WITHDRAWN' OR sr.state='WITHDRAWN')
+                """, Integer.class, wid, targetDid);
+        return n == null ? 0 : n;
+    }
+
+    public void upsertInternalMrForSubmit(long wid, long did, long branchId, long revId, Long baseHeadRevId,
+                                          String title, String candidateDigest, long actorId) {
+        Integer existing = db.queryForObject("""
+                SELECT count(*) FROM merge_request
+                WHERE dataset_id=? AND source_revision_id=? AND target_branch_id=? AND state IN ('OPEN','READY','CONFLICT','BLOCKED','CHANGES_REQUESTED','OUTDATED')
+                """, Integer.class, did, revId, branchId);
+        if (existing != null && existing > 0) {
+            db.update("""
+                    UPDATE merge_request
+                    SET candidate_digest=?, target_base_rev_id=?, state='READY',
+                        approved_by=NULL, approved_at=NULL, approved_candidate_digest='', updated_at=now()
+                    WHERE dataset_id=? AND source_revision_id=? AND target_branch_id=?
+                      AND state IN ('OPEN','READY','CONFLICT','BLOCKED','CHANGES_REQUESTED','OUTDATED')
+                    """, candidateDigest, baseHeadRevId, did, revId, branchId);
+            return;
+        }
+        db.update("""
+                INSERT INTO merge_request(
+                    workspace_id, dataset_id, source_branch_id, target_branch_id,
+                    source_revision_id, target_base_rev_id, title, description,
+                    state, merge_strategy, candidate_digest, created_by, actor_label
+                ) VALUES (?,?,?,?,?,?,?,'V2 提审自动创建的保护分支内部 MR','READY','FAST_FORWARD',?,?,?)
+                """, wid, did, branchId, branchId, revId, baseHeadRevId,
+                title == null || title.isBlank() ? "V2 提交审核" : title,
+                candidateDigest, actorId, "user:" + actorId);
+    }
+
+    public void markInternalMrMerged(long did, long revId, long branchId, long mergedBy) {
+        db.update("""
+                UPDATE merge_request
+                SET state='MERGED', merged_by=?, merged_at=now(), merged_revision_id=?, updated_at=now()
+                WHERE dataset_id=? AND source_revision_id=? AND target_branch_id=?
+                  AND state IN ('OPEN','READY','OUTDATED')
+                """, mergedBy, revId, did, revId, branchId);
+    }
+
+    public Map<String, Object> findDataset(long did, long wid) {
+        return db.queryForMap("SELECT * FROM dataset WHERE id=? AND workspace_id=?", did, wid);
     }
 
     public void updateDatasetArchived(long did, boolean archive) {
@@ -493,9 +638,10 @@ public class DatasetRepository {
                 JOIN asset a ON a.id = m.asset_id
                 JOIN revision r ON r.id = m.revision_id
                 JOIN dataset d ON d.id = r.dataset_id
+                JOIN dataset_branch b ON b.id = r.branch_id
                 WHERE d.workspace_id=? AND d.id=? AND r.id=? AND a.id=?
                   AND NOT d.archived AND r.state <> 'WITHDRAWN'
-                  AND (? OR r.state = 'PUBLISHED')
+                  AND (? OR (r.state = 'PUBLISHED' AND b.is_default = true AND NOT b.is_contrib))
                 LIMIT 1
                 """, wid, did, rid, assetId, showWorking);
     }

@@ -448,6 +448,7 @@ public class AiQueryService {
         if (Boolean.TRUE.equals(card.get("archived"))) {
             throw new ApiError(409, "DATASET_ARCHIVED", "数据集已归档");
         }
+        datasets.assertNoWithdrawnDirectUpstream(wid, did);
         long rid = ((Number) card.get("id")).longValue();
         int limit = body.get("limit") instanceof Number n ? Math.max(1, Math.min(200, n.intValue())) : 20;
         int offset = body.get("offset") instanceof Number n ? Math.max(0, n.intValue()) : 0;

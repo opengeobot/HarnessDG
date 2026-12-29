@@ -14,8 +14,11 @@ import io.harnessdg.common.spi.StructuredRowReader;
 import io.harnessdg.dataset.repository.DatasetRepository;
 import io.harnessdg.dictionary.service.DictionaryService;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -33,6 +36,9 @@ public class DatasetService {
     private final StructuredRowReader rowReader;
     private final CasService cas;
     private final QualityGateService qualityGate;
+
+    @Value("${dg.governance.admin-bypass-sod:true}")
+    boolean adminBypassSod = true;
 
     public DatasetService(DatasetRepository repo, AuthService auth, AuditService audit, DictionaryService dicts,
                           StorageService store, WorkerRunner worker, TransferService transfers,
@@ -166,15 +172,46 @@ public class DatasetService {
             verifiedSvId = schemaVersionId;
         }
 
-        long rid = repo.insertInitialRevision(did, card.title(), card.modality(), card.category(), card.task(),
+        long rid = repo.insertInitialRevision(did, mainBranchId(did, actor.userId()),
+                card.title(), card.modality(), card.category(), card.task(),
                 card.summary(), card.readmeMd(), card.source(), card.license(), card.tags(),
-                verifiedSvId, specJson, specDigest, actor.userId());
+                verifiedSvId, specJson, specDigest,
+                computeCommitDigest(did, 1, null, "", specDigest, card.title()), actor.userId());
         auth.recordContributor(rid, actor.userId(), "create");
         audit.record(wid, did, rid, actor, "create", "dataset", String.valueOf(did),
                 null, "SUCCESS", slug + " · " + kind,
                 Map.of("schema_version_id", verifiedSvId == null ? 0 : verifiedSvId, "dataset_kind", kind, "category", card.category()));
         return Map.of("id", did, "slug", slug, "revision_id", rid, "number", 1, "generation", 1,
                 "dataset_kind", kind, "master_domain", domain);
+    }
+
+    private long mainBranchId(long did, long actorId) {
+        try {
+            return ((Number) repo.findDefaultBranch(did).get("id")).longValue();
+        } catch (Exception ignored) {
+            return repo.insertBranch(did, "main", null, true, true, false, "{}", actorId);
+        }
+    }
+
+    public static String computeCommitDigest(long did, int number, Long parentRevisionId,
+                                             String manifestDigest, String specDigest, String title) {
+        try {
+            String raw = "v3.0|" + did + "|" + number + "|" + (parentRevisionId == null ? 0L : parentRevisionId)
+                    + "|" + (manifestDigest == null ? "" : manifestDigest.strip())
+                    + "|" + (specDigest == null ? "" : specDigest.strip())
+                    + "|" + (title == null ? "" : title);
+            byte[] d = MessageDigest.getInstance("SHA-256").digest(raw.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(d);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public void assertNoWithdrawnDirectUpstream(long wid, long did) {
+        if (repo.countWithdrawnDirectUpstreams(wid, did) > 0) {
+            throw new ApiError(409, "UPSTREAM_WITHDRAWN",
+                    "上游源版本已撤回，下游数据读取已实时阻断，请重跑治理任务更新上游引用");
+        }
     }
 
     public Map<String, Object> getDataset(Principal actor, long wid, long did) {
@@ -534,11 +571,17 @@ public class DatasetService {
                     : (note.isEmpty() ? "来自 v" + src.get("number") : note);
             long newRid = repo.forkRevision(rid, nextNum, rollbackFrom, changeSummary, actor.userId());
             repo.copyManifestEntries(newRid, rid);
+            String initCommitDigest = computeCommitDigest(did, nextNum, rid,
+                    Objects.toString(src.get("manifest_digest"), ""),
+                    Objects.toString(src.get("spec_digest"), ""),
+                    Objects.toString(src.get("title"), ""));
+            repo.updateRevisionCommitDigest(newRid, initCommitDigest);
             auth.recordContributor(newRid, actor.userId(), "fork");
             audit.record(wid, did, newRid, actor, isRollback ? "rollback_fork" : "fork",
                     "revision", String.valueOf(newRid), null, "SUCCESS",
-                    changeSummary, Map.of("source_revision_id", rid));
-            return Map.of("id", newRid, "number", nextNum, "state", "DRAFT", "generation", 1);
+                    changeSummary, Map.of("source_revision_id", rid, "branch_id", src.get("branch_id")));
+            return Map.of("id", newRid, "number", nextNum, "state", "DRAFT", "generation", 1,
+                    "branch_id", src.get("branch_id"), "commit_digest", initCommitDigest);
         }
 
         if ("submit".equals(action)) {
@@ -559,10 +602,18 @@ public class DatasetService {
             String digest = transfers.computeRevisionManifestDigest(rid);
             long newGen = ((Number) rev.get("generation")).longValue() + 1;
             repo.submitRevision(rid, newGen, digest, actor.userId());
+            long branchId = ((Number) rev.get("branch_id")).longValue();
+            var branch = repo.findBranchById(did, branchId);
+            if (Boolean.TRUE.equals(branch.get("is_protected"))) {
+                Long baseHead = branch.get("head_revision_id") instanceof Number n ? n.longValue() : null;
+                repo.upsertInternalMrForSubmit(wid, did, branchId, rid, baseHead,
+                        "V2 提审 v" + rev.get("number") + " · " + Objects.toString(rev.get("title"), ""),
+                        digest, actor.userId());
+            }
             auth.recordContributor(rid, actor.userId(), "submit");
             audit.record(wid, did, rid, actor, "submit", "revision", String.valueOf(rid),
-                    null, "SUCCESS", "提交审核", Map.of("generation", newGen));
-            return Map.of("ok", true, "state", "REVIEW", "generation", newGen);
+                    null, "SUCCESS", "提交审核", Map.of("generation", newGen, "branch_id", branchId));
+            return Map.of("ok", true, "state", "REVIEW", "generation", newGen, "branch_id", branchId);
         }
 
         if ("reject".equals(action)) {
@@ -589,24 +640,54 @@ public class DatasetService {
             }
             qualityGate.evaluateAndFreezeForPublish(actor, wid, did, rid);
             String digest = transfers.computeRevisionManifestDigest(rid);
-            repo.publishRevision(rid, digest, actor.userId());
-            repo.setDefaultRevision(did, rid);
+            Long parentRid = rev.get("parent_revision_id") instanceof Number n ? n.longValue() : null;
+            int revNumber = ((Number) rev.get("number")).intValue();
+            String commitDigest = computeCommitDigest(did, revNumber, parentRid, digest,
+                    Objects.toString(rev.get("spec_digest"), ""), Objects.toString(rev.get("title"), ""));
+            long branchId = ((Number) rev.get("branch_id")).longValue();
+            var branch = repo.findBranchById(did, branchId);
+            Long expectedHead = branch.get("head_revision_id") instanceof Number n ? n.longValue() : null;
+            boolean isDefaultBranch = Boolean.TRUE.equals(branch.get("is_default"));
+            repo.publishRevision(rid, digest, commitDigest, actor.userId());
+            int moved = repo.updateBranchHeadCas(branchId, expectedHead, rid);
+            if (moved != 1) {
+                throw new ApiError(409, "CONCURRENT_HEAD_MOVED", "分支头已并发变更，请刷新后重新发布");
+            }
+            if (isDefaultBranch) {
+                repo.setDefaultRevision(did, rid);
+                repo.propagateUpstreamStale(wid, did);
+            }
+            repo.markInternalMrMerged(did, rid, branchId, actor.userId());
             audit.record(wid, did, rid, actor, "publish", "revision", String.valueOf(rid),
-                    null, "SUCCESS", "审核发布 v" + rev.get("number"), Map.of("manifest_digest", digest));
-            return Map.of("ok", true, "state", "PUBLISHED", "manifest_digest", digest);
+                    null, "SUCCESS", "审核发布 v" + rev.get("number"),
+                    Map.of("manifest_digest", digest, "commit_digest", commitDigest, "branch_id", branchId));
+            return Map.of("ok", true, "state", "PUBLISHED", "manifest_digest", digest,
+                    "commit_digest", commitDigest, "branch_id", branchId);
         }
 
         if ("withdraw".equals(action)) {
             auth.requireWorkspaceRole(actor, wid, "reviewer");
             var rev = lockRevision(wid, did, rid, "PUBLISHED");
             check(!note.isBlank(), "请输入撤回原因");
+            long branchId = ((Number) rev.get("branch_id")).longValue();
+            var branch = repo.findBranchById(did, branchId);
+            boolean isDefaultBranch = Boolean.TRUE.equals(branch.get("is_default"));
             repo.withdrawRevision(rid, note, actor.userId());
-            var fallback = repo.findLatestPublishedRevision(did);
-            Long newDefault = fallback.isEmpty() ? null : fallback.get(0);
-            repo.replaceDefaultRevision(did, newDefault, rid);
+            var fallback = repo.findLatestPublishedRevisionOnBranch(branchId);
+            Long newHead = fallback.isEmpty() ? null : fallback.get(0);
+            Long curBranchHead = branch.get("head_revision_id") instanceof Number n ? n.longValue() : null;
+            if (Objects.equals(curBranchHead, rid)) {
+                repo.updateBranchHead(branchId, newHead);
+            }
+            if (isDefaultBranch) {
+                repo.replaceDefaultRevision(did, newHead, rid);
+            }
+            repo.propagateUpstreamWithdrawn(wid, did, rid);
             audit.record(wid, did, rid, actor, "withdraw", "revision", String.valueOf(rid),
-                    null, "SUCCESS", note, Map.of("new_default_revision_id", newDefault == null ? 0 : newDefault));
-            return Map.of("ok", true, "state", "WITHDRAWN", "default_revision_id", newDefault == null ? 0 : newDefault);
+                    null, "SUCCESS", note,
+                    Map.of("new_default_revision_id", newHead == null ? 0 : newHead, "branch_id", branchId));
+            return Map.of("ok", true, "state", "WITHDRAWN",
+                    "default_revision_id", newHead == null ? 0 : newHead, "branch_id", branchId);
         }
         throw new ApiError(400, "BAD_REQUEST", "无效操作");
     }
@@ -637,6 +718,7 @@ public class DatasetService {
 
     public String getRowsJson(Principal principal, long wid, long did, long rid, UUID assetId, int page) {
         check(page >= 1 && page <= 50000, "页码无效");
+        assertNoWithdrawnDirectUpstream(wid, did);
         var file = visibleAsset(principal, wid, did, rid, assetId);
         cas.assertNotCorrupt(wid, Objects.toString(file.get("sha256"), "").strip());
         var rowPage = rowReader.readAssetRowsPage(assetId, page, 20);
@@ -646,6 +728,7 @@ public class DatasetService {
     }
 
     public DownloadAsset prepareDownload(Principal principal, long wid, long did, long rid, UUID assetId, String rangeHeader) {
+        assertNoWithdrawnDirectUpstream(wid, did);
         var file = visibleAsset(principal, wid, did, rid, assetId);
         String storageKey = (String) file.get("storage_key");
         String sha = ((String) file.get("sha256")).strip();

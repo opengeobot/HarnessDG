@@ -16,7 +16,7 @@ public class AiQueryRepository {
         return db.queryForMap("""
                 SELECT * FROM catalog
                 WHERE workspace_id = ? AND dataset_id = ? AND id = ?
-                  AND (? OR (NOT archived AND state = 'PUBLISHED'))
+                  AND (? OR (NOT archived AND state = 'PUBLISHED' AND is_default_branch = true AND NOT is_contrib_branch))
                 """, wid, did, revId, showWorking);
     }
 
@@ -24,6 +24,7 @@ public class AiQueryRepository {
         return db.queryForList("""
                 SELECT * FROM catalog
                 WHERE workspace_id = ? AND dataset_id = ?
+                  AND is_default_branch = true
                   AND (? OR (NOT archived AND state = 'PUBLISHED'))
                 ORDER BY (CASE WHEN state = 'PUBLISHED' THEN 1 ELSE 0 END) DESC, number DESC
                 LIMIT 1
@@ -55,7 +56,9 @@ public class AiQueryRepository {
                 FROM dataset d
                 WHERE d.workspace_id = ?
                   AND (? OR (NOT d.archived AND EXISTS (
-                      SELECT 1 FROM revision r WHERE r.dataset_id=d.id AND r.state='PUBLISHED'
+                      SELECT 1 FROM revision r
+                      JOIN dataset_branch b ON b.id = r.branch_id
+                      WHERE r.dataset_id=d.id AND r.state='PUBLISHED' AND b.is_default=true
                   )))
                 """, wid, showWorking);
     }
@@ -66,6 +69,7 @@ public class AiQueryRepository {
                 FROM (
                     SELECT DISTINCT ON (c.dataset_id) c.category, c.archived, c.state
                     FROM catalog c WHERE c.workspace_id = ?
+                    AND c.is_default_branch = true
                     AND (? OR (NOT c.archived AND c.state = 'PUBLISHED'))
                     ORDER BY c.dataset_id, c.number DESC
                 ) latest

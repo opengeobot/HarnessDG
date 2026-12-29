@@ -714,6 +714,54 @@ public class AiGovernanceService {
         return getJob(actor, wid, jobId);
     }
 
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> rerunWithLatest(Principal actor, long wid, UUID jobId) {
+        auth.requireWorkspaceRole(actor, wid, "editor");
+        tx.executeWithoutResult(status -> {
+            var job = repo.lockJob(jobId, wid);
+            long targetDid = ((Number) job.get("target_dataset_id")).longValue();
+            long targetRid = ((Number) job.get("target_revision_id")).longValue();
+            List<Map<String, Object>> oldSources;
+            try {
+                oldSources = mapper.readValue(Objects.toString(job.get("source_inputs"), "[]"), new TypeReference<>() {});
+            } catch (Exception e) {
+                throw new ApiError(500, "INTERNAL_ERROR", "解析任务源数据集配置失败");
+            }
+            List<Map<String, Object>> refreshedSources = new ArrayList<>();
+            for (var s : oldSources) {
+                long srcDid = ((Number) s.get("dataset_id")).longValue();
+                var latestMain = repo.findMainPublishedRevision(wid, srcDid);
+                if (latestMain.isEmpty()) {
+                    throw new ApiError(409, "UPSTREAM_UNAVAILABLE", "上游数据集 " + srcDid + " 在 main 分支上无可用已发布版本");
+                }
+                var rev = latestMain.get(0);
+                Map<String, Object> entry = new LinkedHashMap<>(s);
+                entry.put("revision_id", ((Number) rev.get("id")).longValue());
+                entry.put("version_number", ((Number) rev.get("number")).intValue());
+                refreshedSources.add(entry);
+            }
+            String targetState = repo.findRevisionState(targetRid);
+            long effectiveTargetRid = targetRid;
+            if (!"DRAFT".equals(targetState)) {
+                var forked = datasets.transitionRevision(actor, wid, targetDid, targetRid, "fork",
+                        Map.of("note", "跟随上游最新主线版本重跑治理任务 " + job.get("code")));
+                effectiveTargetRid = ((Number) forked.get("id")).longValue();
+            }
+            repo.updateJobForRerun(jobId, worker.toJson(refreshedSources), effectiveTargetRid);
+            audit.record(wid, targetDid, effectiveTargetRid, actor, "ai_governance_rerun_latest",
+                    "ai_governance_job", jobId.toString(), null, "SUCCESS",
+                    job.get("code") + " rerun with latest main", Map.of("source_count", refreshedSources.size()));
+        });
+        Map<String, Object> result = runJob(actor, wid, jobId);
+        tx.executeWithoutResult(status -> {
+            var job = repo.findJobDetail(jobId, wid);
+            long targetDid = ((Number) job.get("target_dataset_id")).longValue();
+            long targetRid = ((Number) job.get("target_revision_id")).longValue();
+            repo.refreshDownstreamLineageAfterRerun(wid, targetDid, targetRid, jobId);
+        });
+        return getJob(actor, wid, jobId);
+    }
+
     private static Map<String, String> convertStringMap(Map<Object, Object> raw) {
         Map<String, String> out = new LinkedHashMap<>();
         for (var e : raw.entrySet()) out.put(String.valueOf(e.getKey()), String.valueOf(e.getValue()));

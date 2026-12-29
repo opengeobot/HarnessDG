@@ -320,9 +320,58 @@ public class AiGovernanceRepository {
                               UUID jobId, String relType, String transformSummary) {
         db.update("""
                 INSERT INTO dataset_lineage(workspace_id, source_dataset_id, source_revision_id,
-                    target_dataset_id, target_revision_id, job_id, relation_type, transform_summary)
-                VALUES (?,?,?,?,?,?,?,?)
+                    source_branch_id, target_dataset_id, target_revision_id, target_branch_id,
+                    job_id, relation_type, transform_summary, staleness_state)
+                VALUES (?,?,?,
+                    (SELECT branch_id FROM revision WHERE id=?),
+                    ?,?,
+                    (SELECT branch_id FROM revision WHERE id=?),
+                    ?,?,?,'FRESH')
                 ON CONFLICT DO NOTHING
-                """, wid, srcDid, srcRid, targetDid, targetRid, jobId, relType, transformSummary);
+                """, wid, srcDid, srcRid, srcRid, targetDid, targetRid, targetRid, jobId, relType, transformSummary);
+    }
+
+    public List<Map<String, Object>> findMainPublishedRevision(long wid, long did) {
+        return db.queryForList("""
+                SELECT r.id, r.number, r.title, d.slug
+                FROM dataset d
+                JOIN dataset_branch b ON b.dataset_id = d.id AND b.is_default = true
+                JOIN revision r ON r.id = b.head_revision_id AND r.state = 'PUBLISHED'
+                WHERE d.workspace_id=? AND d.id=? AND NOT d.archived
+                """, wid, did);
+    }
+
+    public void updateJobForRerun(UUID jobId, String sourcesJson, long targetRid) {
+        db.update("""
+                UPDATE ai_governance_job
+                SET source_inputs=?::jsonb, target_revision_id=?, state='DRAFT', error_message='', updated_at=now()
+                WHERE id=?
+                """, sourcesJson, targetRid, jobId);
+    }
+
+    public void refreshDownstreamLineageAfterRerun(long wid, long targetDid, long targetRid, UUID jobId) {
+        db.update("""
+                DELETE FROM dataset_lineage
+                WHERE workspace_id=? AND target_dataset_id=? AND staleness_state='UPSTREAM_WITHDRAWN'
+                """, wid, targetDid);
+        db.update("""
+                UPDATE dataset_lineage
+                SET staleness_state='FRESH', staleness_detected_at=NULL
+                WHERE workspace_id=? AND target_dataset_id=?
+                  AND (target_revision_id=? OR job_id=?)
+                """, wid, targetDid, targetRid, jobId);
+        int stillWithdrawn = Optional.ofNullable(db.queryForObject("""
+                SELECT count(*) FROM dataset_lineage l
+                LEFT JOIN revision sr ON sr.id = l.source_revision_id
+                WHERE l.workspace_id=? AND l.target_dataset_id=?
+                  AND (l.staleness_state='UPSTREAM_WITHDRAWN' OR sr.state='WITHDRAWN')
+                """, Integer.class, wid, targetDid)).orElse(0);
+        int stillStale = Optional.ofNullable(db.queryForObject("""
+                SELECT count(*) FROM dataset_lineage
+                WHERE workspace_id=? AND target_dataset_id=? AND staleness_state='UPSTREAM_STALE'
+                """, Integer.class, wid, targetDid)).orElse(0);
+        String branchStatus = stillWithdrawn > 0 ? "UPSTREAM_WITHDRAWN" : (stillStale > 0 ? "UPSTREAM_STALE" : "HEALTHY");
+        db.update("UPDATE dataset_branch SET upstream_status=?, updated_at=now() WHERE dataset_id=?",
+                branchStatus, targetDid);
     }
 }
