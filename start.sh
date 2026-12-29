@@ -37,8 +37,8 @@ if ! "${COMPOSE[@]}" up -d --build --wait; then
   PROXY_ARGS=()
   [ -n "${http_proxy:-}" ] && PROXY_ARGS+=(--build-arg "http_proxy=${http_proxy}")
   [ -n "${https_proxy:-}" ] && PROXY_ARGS+=(--build-arg "https_proxy=${https_proxy}")
-  docker build --network=host "${PROXY_ARGS[@]}" -t harnessdg-backend:2.0.0 -f Dockerfile.backend .
-  docker build --network=host "${PROXY_ARGS[@]}" -t harnessdg-web:2.0.0 -f Dockerfile.web .
+  docker build --network=host "${PROXY_ARGS[@]}" -t harnessdg-backend:2.1.0 -f Dockerfile.backend .
+  docker build --network=host "${PROXY_ARGS[@]}" -t harnessdg-web:2.1.0 -f Dockerfile.web .
   "${COMPOSE[@]}" up -d --no-build --wait
 fi
 "${COMPOSE[@]}" ps

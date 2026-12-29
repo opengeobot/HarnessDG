@@ -28,14 +28,26 @@ class DatasetController {
         this.db = db;
     }
 
+    @GetMapping("/datasets/suggest-slug")
+    Map<String, Object> suggestSlug(@RequestAttribute(Principal.ATTR) Principal principal,
+                                    @PathVariable long wid,
+                                    @RequestParam(defaultValue = "") String category) {
+        auth.requireWorkspaceMember(principal, wid);
+        return Map.of("slug", datasets.generateUniqueSlug(wid, category));
+    }
+
     @GetMapping("/datasets")
     List<Map<String, Object>> list(@RequestAttribute(Principal.ATTR) Principal principal,
                                    @PathVariable long wid,
                                    @RequestParam(defaultValue = "") String q,
                                    @RequestParam(defaultValue = "") String modality,
                                    @RequestParam(defaultValue = "") String state,
-                                   @RequestParam(defaultValue = "updated") String sort) {
-        return datasets.listDatasets(principal, wid, q, modality, state, sort);
+                                   @RequestParam(defaultValue = "updated") String sort,
+                                   @RequestParam(defaultValue = "") String category,
+                                   @RequestParam(defaultValue = "") String tag,
+                                   @RequestParam(defaultValue = "") String dataset_kind,
+                                   @RequestParam(defaultValue = "") String master_domain) {
+        return datasets.listDatasets(principal, wid, q, modality, state, sort, category, tag, dataset_kind, master_domain);
     }
 
     @PostMapping("/datasets")
@@ -46,14 +58,19 @@ class DatasetController {
                 Objects.toString(body.get("slug"), ""),
                 Objects.toString(body.get("title"), ""),
                 Objects.toString(body.get("modality"), "表格"),
+                Objects.toString(body.get("category"), ""),
                 Objects.toString(body.get("task"), ""),
                 Objects.toString(body.get("summary"), ""),
+                Objects.toString(body.get("readme_md"), ""),
                 Objects.toString(body.get("source"), ""),
                 Objects.toString(body.get("license"), ""),
                 Objects.toString(body.get("tags"), "")
         );
         Long svId = body.get("schema_version_id") instanceof Number n ? n.longValue() : null;
-        return datasets.createDataset(principal, wid, card, svId);
+        String kind = Objects.toString(body.get("dataset_kind"), "RAW");
+        String domain = Objects.toString(body.get("master_domain"), "");
+        String entityKey = Objects.toString(body.get("entity_key_field"), "");
+        return datasets.createDataset(principal, wid, card, svId, kind, domain, entityKey);
     }
 
     @GetMapping("/datasets/{did}")
@@ -83,8 +100,10 @@ class DatasetController {
                 Objects.toString(body.get("slug"), null),
                 Objects.toString(body.get("title"), ""),
                 Objects.toString(body.get("modality"), "表格"),
+                Objects.toString(body.get("category"), ""),
                 Objects.toString(body.get("task"), ""),
                 Objects.toString(body.get("summary"), ""),
+                Objects.toString(body.get("readme_md"), ""),
                 Objects.toString(body.get("source"), ""),
                 Objects.toString(body.get("license"), ""),
                 Objects.toString(body.get("tags"), "")
@@ -96,6 +115,15 @@ class DatasetController {
         }
         String changeSummary = body.containsKey("change_summary") ? Objects.toString(body.get("change_summary"), "") : null;
         return datasets.updateCard(principal, wid, did, rid, card, expectedGen, changeSummary);
+    }
+
+    @PutMapping("/datasets/{did}/revisions/{rid}/readme")
+    Map<String, Object> updateReadme(@RequestAttribute(Principal.ATTR) Principal principal,
+                                     @PathVariable long wid, @PathVariable long did, @PathVariable long rid,
+                                     @RequestBody Map<String, Object> body) {
+        String readmeMd = Objects.toString(body.get("readme_md"), "");
+        Long expectedGen = body.get("expected_generation") instanceof Number n ? n.longValue() : null;
+        return datasets.updateReadme(principal, wid, did, rid, readmeMd, expectedGen);
     }
 
     @GetMapping("/datasets/{did}/revisions/{rid}/spec")

@@ -5,6 +5,8 @@ import {
   api,
   Card,
   date,
+  datasetKindLabels,
+  DictOptionsMap,
   MeResponse,
   RevisionDetail,
   roleLabels,
@@ -15,13 +17,14 @@ import {
 import { BrandLogo, LoginPage, OAuthConsentPage, TokenPasswordPage } from './auth'
 import { CardModal, DatasetDetailPage } from './datasetDetail'
 import { DictionaryPage } from './dictionary'
+import { GovernancePage } from './governance'
 import { TransfersPage } from './transfers'
 import { AdminPage } from './admin'
 import { SdkHelpPage } from './sdkHelp'
 import { HistoryTable, Mark, modalityIcons, StateBadge } from './shared'
 import './style.css'
 
-type NavTab = 'catalog' | 'transfers' | 'review' | 'dictionary' | 'archive' | 'audit' | 'admin' | 'sdk'
+type NavTab = 'catalog' | 'governance' | 'transfers' | 'review' | 'dictionary' | 'archive' | 'audit' | 'admin' | 'sdk'
 
 function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout: () => void; onReloadMe: () => void }) {
   const [wsId, setWsId] = useState<number>(me.workspaces[0]?.id || 0)
@@ -37,9 +40,12 @@ function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout
   const defaultTab: NavTab = hasDataAccess ? 'catalog' : isDictAdmin ? 'dictionary' : me.user.is_platform_admin ? 'admin' : 'sdk'
   const [nav, setNav] = useState<NavTab>(defaultTab)
   const [datasets, setDatasets] = useState<Card[]>([])
+  const [dictOptions, setDictOptions] = useState<DictOptionsMap>({})
   const [detail, setDetail] = useState<RevisionDetail>()
   const [search, setSearch] = useState('')
   const [modality, setModality] = useState('')
+  const [categoryFilter, setCategoryFilter] = useState('')
+  const [kindFilter, setKindFilter] = useState('')
   const [stateFilter, setStateFilter] = useState('')
   const [sort, setSort] = useState('updated')
   const [creating, setCreating] = useState(false)
@@ -84,7 +90,10 @@ function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout
 
   useEffect(() => {
     setDetail(undefined)
-    if (ws && hasDataAccess) loadCatalog(ws)
+    if (ws) {
+      api<DictOptionsMap>(`/workspaces/${ws.id}/dictionaries/options`).then(setDictOptions).catch(() => {})
+      if (hasDataAccess) loadCatalog(ws)
+    }
   }, [ws?.id])
 
   const roleBadge = isSuperAdmin
@@ -93,6 +102,7 @@ function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout
 
   const navItems: { id: NavTab; label: string; show: boolean }[] = [
     { id: 'catalog', label: '数据集目录', show: hasDataAccess },
+    { id: 'governance', label: 'AI 治理', show: isEditor || isReviewer },
     { id: 'transfers', label: '我的传输', show: isEditor || isReviewer },
     { id: 'review', label: '待审核', show: isReviewer },
     { id: 'dictionary', label: '数据字典', show: !!ws },
@@ -111,7 +121,12 @@ function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout
       (d) =>
         (!stateFilter || d.state === stateFilter) &&
         (!modality || d.modality === modality) &&
-        [d.title, d.slug, d.task, d.owner_name, d.tags].join(' ').toLowerCase().includes(search.trim().toLowerCase()),
+        (!categoryFilter || d.category === categoryFilter) &&
+        (!kindFilter || (d.dataset_kind || 'RAW') === kindFilter) &&
+        [d.title, d.slug, d.category || '', d.task, d.owner_name, d.tags, d.master_domain || '']
+          .join(' ')
+          .toLowerCase()
+          .includes(search.trim().toLowerCase()),
     )
     .sort((a, b) => {
       if (sort === 'title') return a.title.localeCompare(b.title, 'zh')
@@ -182,7 +197,10 @@ function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout
                 setSearch('')
                 setModality('')
                 setStateFilter('')
-                if (n.id === 'catalog' || n.id === 'review' || n.id === 'archive') loadCatalog()
+                if (n.id === 'catalog' || n.id === 'review' || n.id === 'archive') {
+                  loadCatalog()
+                  if (ws) api<DictOptionsMap>(`/workspaces/${ws.id}/dictionaries/options`).then(setDictOptions).catch(() => {})
+                }
               }}
             >
               {n.label}
@@ -208,6 +226,8 @@ function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout
           />
         ) : nav === 'dictionary' && ws ? (
           <DictionaryPage workspaceId={ws.id} canManage={isDictAdmin} />
+        ) : nav === 'governance' && ws ? (
+          <GovernancePage workspaceId={ws.id} canEdit={isEditor} onOpenDataset={openDataset} />
         ) : nav === 'transfers' && ws ? (
           <TransfersPage workspaceId={ws.id} />
         ) : nav === 'audit' && ws ? (
@@ -272,9 +292,24 @@ function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout
                   onChange={(e) => setSearch(e.target.value)}
                 />
               </div>
+              <select aria-label="分类" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
+                <option value="">全部分类</option>
+                {(dictOptions.ds_category || []).map((o) => (
+                  <option key={o.code} value={o.code}>{o.label}</option>
+                ))}
+              </select>
+              <select aria-label="形态" value={kindFilter} onChange={(e) => setKindFilter(e.target.value)}>
+                <option value="">全部形态</option>
+                {(dictOptions.ds_kind || []).map((o) => (
+                  <option key={o.code} value={o.code}>{o.label}</option>
+                ))}
+              </select>
               <select aria-label="模态" value={modality} onChange={(e) => setModality(e.target.value)}>
                 <option value="">全部模态</option>
-                {Object.keys(modalityIcons).map((m) => (
+                {(dictOptions.ds_modality?.length
+                  ? dictOptions.ds_modality.map((o) => o.code)
+                  : Object.keys(modalityIcons)
+                ).map((m) => (
                   <option key={m}>{m}</option>
                 ))}
               </select>
@@ -309,13 +344,27 @@ function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout
                           <div className="datasetCell">
                             <Mark kind={c.modality} />
                             <div>
-                              <b>{c.title}</b>
+                              <b>
+                                {c.title}
+                                {c.dataset_kind && c.dataset_kind !== 'RAW' && (
+                                  <span className={`kindBadge ${c.dataset_kind}`}>
+                                    {datasetKindLabels[c.dataset_kind] || c.dataset_kind}
+                                  </span>
+                                )}
+                              </b>
                               <small>{c.slug}</small>
+                              {c.tags && (
+                                <div>
+                                  {c.tags.split(/[,，]/).map((t) => t.trim()).filter(Boolean).slice(0, 3).map((t) => (
+                                    <span key={t} className="tagBadge">{t}</span>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           </div>
                         </td>
                         <td>
-                          {c.modality}
+                          {c.category ? `${c.category} · ${c.modality}` : c.modality}
                           <small>{c.task || '待填写'}</small>
                         </td>
                         <td>

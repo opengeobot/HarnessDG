@@ -12,11 +12,13 @@ class AdminController {
     private final AuthService auth;
     private final JdbcTemplate db;
     private final AuditService audit;
+    private final DictionaryService dicts;
 
-    AdminController(AuthService auth, JdbcTemplate db, AuditService audit) {
+    AdminController(AuthService auth, JdbcTemplate db, AuditService audit, DictionaryService dicts) {
         this.auth = auth;
         this.db = db;
         this.audit = audit;
+        this.dicts = dicts;
     }
 
     @GetMapping("/workspaces")
@@ -37,6 +39,7 @@ class AdminController {
         long id = db.queryForObject(
                 "INSERT INTO workspace(code, name, description) VALUES (?,?,?) RETURNING id",
                 Long.class, code, name, desc);
+        dicts.seedDefaultDictionaries(id, principal.userId());
         audit.record(id, null, null, principal, "workspace_create", "workspace", String.valueOf(id),
                 null, "SUCCESS", code + " · " + name, Map.of());
         return Map.of("id", id, "code", code, "name", name, "description", desc);

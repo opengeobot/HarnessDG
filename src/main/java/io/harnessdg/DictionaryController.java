@@ -29,6 +29,15 @@ class DictionaryController {
         this.mapper = mapper;
     }
 
+    @GetMapping("/dictionaries/options")
+    Map<String, List<Map<String, Object>>> dictionaryOptions(@RequestAttribute(Principal.ATTR) Principal principal,
+                                                             @PathVariable long wid,
+                                                             @RequestParam(defaultValue = "") String codes) {
+        auth.requireWorkspaceMember(principal, wid);
+        List<String> requested = codes.isBlank() ? List.of() : Arrays.asList(codes.split(","));
+        return dicts.getPublishedOptions(wid, requested);
+    }
+
     @GetMapping("/dictionaries")
     List<Map<String, Object>> listDictionaries(@RequestAttribute(Principal.ATTR) Principal principal,
                                                @PathVariable long wid,

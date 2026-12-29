@@ -73,6 +73,18 @@ class SdkTest(unittest.TestCase):
             self.assertFalse(bad["ok"])
             self.assertEqual(len(bad["mismatched"]), 1)
 
+    def test_v21_ai_methods_and_cli_help(self):
+        import harnessdg_sdk
+        from harnessdg_sdk.client import Client
+        self.assertEqual(harnessdg_sdk.__version__, "2.1.0")
+        for method in [
+            "dict_options", "suggest_slug", "create_dataset",
+            "ai_context", "ai_catalog", "ai_profile", "ai_query", "lineage",
+            "governance_providers", "list_governance_jobs", "create_governance_job",
+            "run_governance_job", "complete_governance_job",
+        ]:
+            self.assertTrue(callable(getattr(Client, method)), f"missing SDK method {method}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,3 +5,5 @@
 /web/dist/
 __pycache__/
 *.log
+/sdk/build/
+*.egg-info/

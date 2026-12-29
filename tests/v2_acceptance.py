@@ -791,6 +791,101 @@ def main() -> None:
         assert p95_cat <= 1000, f"1k catalog P95 too slow: {p95_cat:.1f}ms"
         ok("§23 PERF", f"Range 206/416 ok, 50k CSV import {imp_s:.2f}s, 50k preview P95 {p95_prev:.1f}ms, 1k×3 catalog P95 {p95_cat:.1f}ms")
 
+        # ---------- S01–S04: V2.1 AI for Science (auto-slug, dict options, README, AI query, dual-mode governance + lineage) ----------
+        opts = ed_rev.json_ok("GET", f"/api/v2/workspaces/{wid_a}/dictionaries/options")
+        for code in ["ds_modality", "ds_category", "ds_task", "ds_source", "ds_license", "ds_tag", "ds_kind", "master_domain"]:
+            assert code in opts and len(opts[code]) >= 3, f"missing seeded dict options for {code}: {opts.get(code)}"
+        sug = ed_rev.json_ok("GET", f"/api/v2/workspaces/{wid_a}/datasets/suggest-slug")
+        assert "/" in sug["slug"]
+        # Create two source datasets with AUTO-GENERATED slugs (slug omitted!) + category + tags + README
+        s_a = ed_rev.json_ok("POST", f"/api/v2/workspaces/{wid_a}/datasets", {
+            "title": "临床受试者基线表", "modality": "表格", "category": "临床受试者",
+            "task": "实体主数据融合", "summary": "队列A基线", "source": "实验室仪器采集",
+            "license": "仅限内部科研", "tags": "含时空坐标,需脱敏",
+            "readme_md": "# 队列A\n- 包含 subject_id 与年龄",
+        })
+        assert "/" in s_a["slug"] and s_a["slug"].startswith("ws_alpha")
+        ed_rev.upload_multipart(
+            f"/api/v2/workspaces/{wid_a}/datasets/{s_a['id']}/revisions/{s_a['revision_id']}/files",
+            "file", "cohort_a.csv",
+            "subject_id,age,city,score\nSUBJ-01,34,Beijing,0.8\nSUBJ-02,42,Shanghai,0.9\n".encode("utf-8"),
+            {"subset": "default", "split": "train", "path": "train/cohort_a.csv"}, "text/csv",
+        )
+        # Update README on draft
+        ed_rev.json_ok("PUT", f"/api/v2/workspaces/{wid_a}/datasets/{s_a['id']}/revisions/{s_a['revision_id']}/readme", {
+            "readme_md": "# 队列A（已修订）\n| 字段 | 含义 |\n|---|---|\n| subject_id | 受试者唯一编号 |",
+        })
+        s_b = ed_rev.json_ok("POST", f"/api/v2/workspaces/{wid_a}/datasets", {
+            "title": "临床受试者随访表", "modality": "表格", "category": "临床受试者",
+            "task": "实体主数据融合", "summary": "队列B随访", "source": "合作科研机构共享",
+            "license": "仅限内部科研", "tags": "持续更新",
+        })
+        ed_rev.upload_multipart(
+            f"/api/v2/workspaces/{wid_a}/datasets/{s_b['id']}/revisions/{s_b['revision_id']}/files",
+            "file", "cohort_b.csv",
+            "subject_id,city,followup_status\nSUBJ-01,Hangzhou,ACTIVE\nSUBJ-03,Shenzhen,DONE\n".encode("utf-8"),
+            {"subset": "default", "split": "train", "path": "train/cohort_b.csv"}, "text/csv",
+        )
+        # S03: AI exploration context, catalog, profile, query + group_by + SQL injection guard
+        ai_ctx = ed_rev.json_ok("GET", f"/api/v2/workspaces/{wid_a}/ai/context")
+        assert ai_ctx["version"] == "2.1.0" and "master_domains" in ai_ctx
+        ai_cat = ed_rev.json_ok("GET", f"/api/v2/workspaces/{wid_a}/ai/catalog?category={urllib.parse.quote('临床受试者')}")
+        assert ai_cat["total"] >= 2
+        ai_prof = ed_rev.json_ok("GET", f"/api/v2/workspaces/{wid_a}/ai/datasets/{s_a['id']}/profile")
+        assert ai_prof["manifest_summary"]["rows"] == 2 and "队列A" in ai_prof["readme_md"]
+        assert len(ai_prof["data_profile"]) >= 3
+        ai_q = ed_rev.json_ok("POST", f"/api/v2/workspaces/{wid_a}/ai/datasets/{s_a['id']}/query", {
+            "filters": [{"field": "score", "op": "gte", "value": 0.85}],
+            "select": ["subject_id", "city"],
+            "group_by": "city",
+            "limit": 10,
+        })
+        assert ai_q["total_matched"] == 1 and ai_q["rows"][0]["subject_id"] == "SUBJ-02"
+        # SQL injection / bad field name rejected with 422
+        c_inj, _, _ = ed_rev.req("POST", f"/api/v2/workspaces/{wid_a}/ai/datasets/{s_a['id']}/query", {
+            "filters": [{"field": "city; DROP TABLE dataset;--", "op": "eq", "value": "x"}],
+        })
+        assert c_inj == 422, f"invalid field name should return 422, got {c_inj}"
+
+        # S04: Mode 1 (DERIVED_DATASET) + Mode 2 (MASTER_DATA subject) + external_ai_agent callback + lineage
+        provs = ed_rev.json_ok("GET", f"/api/v2/workspaces/{wid_a}/ai/governance/providers")
+        assert {"builtin_merge_clean", "builtin_master_entity", "external_ai_agent"}.issubset({p["key"] for p in provs})
+        job_m1 = ed_rev.json_ok("POST", f"/api/v2/workspaces/{wid_a}/ai/governance/jobs", {
+            "job_type": "DERIVED_DATASET", "name": "临床多源清洗汇总",
+            "provider_key": "builtin_merge_clean",
+            "source_inputs": [{"dataset_id": s_a["id"]}, {"dataset_id": s_b["id"]}],
+            "pipeline_spec": {"dedup_by": "subject_id", "drop_empty_rows": True},
+            "auto_run": True,
+        })
+        assert job_m1["state"] == "SUCCEEDED" and job_m1["result_summary"]["output_rows"] == 3, job_m1
+        job_m2 = ed_rev.json_ok("POST", f"/api/v2/workspaces/{wid_a}/ai/governance/jobs", {
+            "job_type": "MASTER_DATA", "name": "受试者主数据集",
+            "provider_key": "builtin_master_entity",
+            "master_domain": "subject", "entity_key_field": "subject_id",
+            "source_inputs": [{"dataset_id": s_a["id"]}, {"dataset_id": s_b["id"]}],
+            "pipeline_spec": {"conflict_strategy": "latest_non_null"},
+            "auto_run": True,
+        })
+        assert job_m2["state"] == "SUCCEEDED" and job_m2["result_summary"]["entity_count"] == 3, job_m2
+        lin_up = ed_rev.json_ok("GET", f"/api/v2/workspaces/{wid_a}/ai/datasets/{job_m2['target_dataset_id']}/lineage")
+        assert len(lin_up["upstream"]) == 2
+        lin_dn = ed_rev.json_ok("GET", f"/api/v2/workspaces/{wid_a}/ai/datasets/{s_a['id']}/lineage")
+        assert len(lin_dn["downstream"]) >= 2
+        # External AI Agent SPI hook -> QUEUED -> callback SUCCEEDED
+        job_ext = ed_rev.json_ok("POST", f"/api/v2/workspaces/{wid_a}/ai/governance/jobs", {
+            "job_type": "MASTER_DATA", "name": "设备主数据外部Agent",
+            "provider_key": "external_ai_agent",
+            "master_domain": "device", "entity_key_field": "device_id",
+            "source_inputs": [{"dataset_id": s_a["id"]}],
+            "auto_run": True,
+        })
+        assert job_ext["state"] == "QUEUED"
+        job_ext_done = ed_rev.json_ok("POST", f"/api/v2/workspaces/{wid_a}/ai/governance/jobs/{job_ext['id']}/callback", {
+            "state": "SUCCEEDED", "result_summary": {"entity_count": 5}, "readme_md": "# 外部Agent回写说明",
+        })
+        assert job_ext_done["state"] == "SUCCEEDED"
+        ok("S01-S04", "Auto-slug, 8 dict option sets, README MD, AI context/catalog/profile/query+422 guard, Mode1 derived + Mode2 master data + external callback + lineage")
+
         print(f"\nALL {len(PASS_LOG)} ACCEPTANCE & PERF CHECKS PASSED.", flush=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

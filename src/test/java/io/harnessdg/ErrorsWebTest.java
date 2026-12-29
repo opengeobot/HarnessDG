@@ -63,21 +63,21 @@ class ErrorsWebTest {
 
     @Test
     void exceptionHandlersMap404_409_413() throws Exception {
-        doThrow(new EmptyResultDataAccessException(1)).when(datasets).createDataset(any(), anyLong(), any(), any());
+        doThrow(new EmptyResultDataAccessException(1)).when(datasets).createDataset(any(), anyLong(), any(), any(), any(), any(), any());
         mvc.perform(post("/api/v2/workspaces/1/datasets")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"slug\":\"team/demo\",\"title\":\"测试\",\"modality\":\"表格\"}"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("NOT_FOUND"));
 
-        doThrow(new DuplicateKeyException("dup")).when(datasets).createDataset(any(), anyLong(), any(), any());
+        doThrow(new DuplicateKeyException("dup")).when(datasets).createDataset(any(), anyLong(), any(), any(), any(), any(), any());
         mvc.perform(post("/api/v2/workspaces/1/datasets")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"slug\":\"team/demo\",\"title\":\"测试\",\"modality\":\"表格\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("CONFLICT"));
 
-        doThrow(new MaxUploadSizeExceededException(68L * 1024 * 1024)).when(datasets).createDataset(any(), anyLong(), any(), any());
+        doThrow(new MaxUploadSizeExceededException(68L * 1024 * 1024)).when(datasets).createDataset(any(), anyLong(), any(), any(), any(), any(), any());
         mvc.perform(post("/api/v2/workspaces/1/datasets")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"slug\":\"team/demo\",\"title\":\"测试\",\"modality\":\"表格\"}"))

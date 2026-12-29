@@ -38,9 +38,14 @@ class DatasetService {
     }
 
     List<Map<String, Object>> listDatasets(Principal actor, long wid, String q, String modality, String state, String sort) {
+        return listDatasets(actor, wid, q, modality, state, sort, "", "", "", "");
+    }
+
+    List<Map<String, Object>> listDatasets(Principal actor, long wid, String q, String modality, String state, String sort,
+                                           String category, String tag, String datasetKind, String masterDomain) {
         Set<String> roles = auth.requireWorkspaceMember(actor, wid);
         if (!canSeeDrafts(roles) && !roles.contains("reader")) {
-            // dict_admin / platform_admin without data role sees empty business dataset list
+            // dict_admin without data role sees empty business dataset list
             return List.of();
         }
         boolean showWorking = canSeeDrafts(roles);
@@ -52,6 +57,10 @@ class DatasetService {
         String kw = "%" + (q == null ? "" : q.strip().toLowerCase(Locale.ROOT)) + "%";
         String modFilter = modality == null ? "" : modality.strip();
         String stateFilter = state == null ? "" : state.strip();
+        String catFilter = category == null ? "" : category.strip();
+        String tagFilter = tag == null ? "" : tag.strip().toLowerCase(Locale.ROOT);
+        String kindFilter = datasetKind == null ? "" : datasetKind.strip().toUpperCase(Locale.ROOT);
+        String domainFilter = masterDomain == null ? "" : masterDomain.strip();
 
         return db.queryForList("""
                 SELECT latest.*,
@@ -67,25 +76,64 @@ class DatasetService {
                 ) latest
                 LEFT JOIN revision pub ON pub.id = latest.default_revision_id AND pub.state = 'PUBLISHED'
                 WHERE (lower(latest.title) LIKE ? OR lower(latest.slug) LIKE ? OR lower(latest.task) LIKE ?
-                       OR lower(latest.owner_name) LIKE ? OR lower(latest.tags) LIKE ?)
+                       OR lower(latest.owner_name) LIKE ? OR lower(latest.tags) LIKE ?
+                       OR lower(latest.category) LIKE ? OR lower(latest.master_domain) LIKE ?
+                       OR lower(latest.readme_md) LIKE ?)
                   AND (? = '' OR latest.modality = ?)
                   AND (? = '' OR (? = 'ARCHIVED' AND latest.archived) OR (NOT latest.archived AND latest.state = ?))
+                  AND (? = '' OR latest.category = ?)
+                  AND (? = '' OR lower(latest.tags) LIKE ?)
+                  AND (? = '' OR latest.dataset_kind = ?)
+                  AND (? = '' OR latest.master_domain = ?)
                 ORDER BY\s""" + order,
                 wid, showWorking, showWorking,
-                kw, kw, kw, kw, kw,
+                kw, kw, kw, kw, kw, kw, kw, kw,
                 modFilter, modFilter,
-                stateFilter, stateFilter, stateFilter);
+                stateFilter, stateFilter, stateFilter,
+                catFilter, catFilter,
+                tagFilter, "%" + tagFilter + "%",
+                kindFilter, kindFilter,
+                domainFilter, domainFilter);
+    }
+
+    String generateUniqueSlug(long wid, String category) {
+        String wsCode = db.queryForObject("SELECT code FROM workspace WHERE id=?", String.class, wid);
+        String ns = (wsCode == null ? "ds" : wsCode.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", ""));
+        if (ns.isEmpty() || !Character.isLetterOrDigit(ns.charAt(0))) ns = "ws" + wid;
+        if (ns.length() > 32) ns = ns.substring(0, 32);
+        String datePart = java.time.LocalDate.now(java.time.ZoneOffset.UTC)
+                .format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
+        for (int attempt = 0; attempt < 20; attempt++) {
+            String rand = UUID.randomUUID().toString().replace("-", "").substring(0, 6);
+            String candidate = ns + "/ds-" + datePart + "-" + rand;
+            Integer exists = db.queryForObject(
+                    "SELECT count(*) FROM dataset WHERE workspace_id=? AND slug=?",
+                    Integer.class, wid, candidate);
+            if (exists == null || exists == 0) return candidate;
+        }
+        return ns + "/ds-" + datePart + "-" + Long.toString(System.nanoTime(), 36);
     }
 
     @Transactional
     Map<String, Object> createDataset(Principal actor, long wid, Card card, Long schemaVersionId) {
+        return createDataset(actor, wid, card, schemaVersionId, "RAW", "", "");
+    }
+
+    @Transactional
+    Map<String, Object> createDataset(Principal actor, long wid, Card card, Long schemaVersionId,
+                                      String datasetKind, String masterDomain, String entityKeyField) {
         auth.requireWorkspaceRole(actor, wid, "editor");
-        check(card.slug() != null && card.slug().matches("[a-z0-9][a-z0-9_-]{0,39}/[a-z0-9][a-z0-9_-]{0,54}"),
+        String slug = (card.slug() == null || card.slug().isBlank()) ? generateUniqueSlug(wid, card.category()) : card.slug();
+        check(slug.matches("[a-z0-9][a-z0-9_-]{0,39}/[a-z0-9][a-z0-9_-]{0,54}"),
                 "标识格式为 team/name，使用小写字母、数字、短横线或下划线");
+        String kind = (datasetKind == null || datasetKind.isBlank()) ? "RAW" : datasetKind.strip().toUpperCase(Locale.ROOT);
+        check(Set.of("RAW", "DERIVED", "MASTER_DATA").contains(kind), "数据集形态无效");
+        String domain = Card.clean(masterDomain, 64);
+        String entityKey = Card.clean(entityKeyField, 64);
         long did = db.queryForObject("""
-                INSERT INTO dataset(workspace_id, slug, owner_name, owner_id)
-                VALUES (?,?,?,?) RETURNING id
-                """, Long.class, wid, card.slug(), actor.displayName(), actor.userId());
+                INSERT INTO dataset(workspace_id, slug, owner_name, owner_id, dataset_kind, master_domain, entity_key_field)
+                VALUES (?,?,?,?,?,?,?) RETURNING id
+                """, Long.class, wid, slug, actor.displayName(), actor.userId(), kind, domain, entityKey);
 
         String specJson = "{}";
         String specDigest = "";
@@ -103,15 +151,18 @@ class DatasetService {
 
         long rid = db.queryForObject("""
                 INSERT INTO revision(
-                    dataset_id, number, state, generation, title, modality, task, summary, source, license, tags,
-                    schema_version_id, spec_snapshot, spec_digest, created_by
-                ) VALUES (?,1,'DRAFT',1,?,?,?,?,?,?,?, ?,?::jsonb,?,?) RETURNING id
-                """, Long.class, did, card.title(), card.modality(), card.task(), card.summary(),
-                card.source(), card.license(), card.tags(), verifiedSvId, specJson, specDigest, actor.userId());
+                    dataset_id, number, state, generation, title, modality, category, task, summary, readme_md,
+                    source, license, tags, schema_version_id, spec_snapshot, spec_digest, created_by
+                ) VALUES (?,1,'DRAFT',1,?,?,?,?,?,?,?,?,?, ?,?::jsonb,?,?) RETURNING id
+                """, Long.class, did, card.title(), card.modality(), card.category(), card.task(),
+                card.summary(), card.readmeMd(), card.source(), card.license(), card.tags(),
+                verifiedSvId, specJson, specDigest, actor.userId());
         auth.recordContributor(rid, actor.userId(), "create");
         audit.record(wid, did, rid, actor, "create", "dataset", String.valueOf(did),
-                null, "SUCCESS", card.slug(), Map.of("schema_version_id", verifiedSvId == null ? 0 : verifiedSvId));
-        return Map.of("id", did, "revision_id", rid, "number", 1, "generation", 1);
+                null, "SUCCESS", slug + " · " + kind,
+                Map.of("schema_version_id", verifiedSvId == null ? 0 : verifiedSvId, "dataset_kind", kind, "category", card.category()));
+        return Map.of("id", did, "slug", slug, "revision_id", rid, "number", 1, "generation", 1,
+                "dataset_kind", kind, "master_domain", domain);
     }
 
     Map<String, Object> getDataset(Principal actor, long wid, long did) {
@@ -168,7 +219,38 @@ class DatasetService {
         out.put("files", files);
         out.put("blockers", blockers);
         out.put("batches", batches);
+        out.put("lineage", getDatasetLineage(wid, did));
         return out;
+    }
+
+    Map<String, Object> getDatasetLineage(long wid, long did) {
+        var upstream = db.queryForList("""
+                SELECT l.id, l.relation_type, l.transform_summary, l.created_at, l.job_id,
+                       l.source_dataset_id AS dataset_id, l.source_revision_id AS revision_id,
+                       sd.slug, sd.dataset_kind, sd.master_domain,
+                       coalesce(sr.title, sd.slug) AS title, sr.number AS version_number,
+                       j.code AS job_code, j.name AS job_name
+                FROM dataset_lineage l
+                JOIN dataset sd ON sd.id = l.source_dataset_id
+                LEFT JOIN revision sr ON sr.id = l.source_revision_id
+                LEFT JOIN ai_governance_job j ON j.id = l.job_id
+                WHERE l.workspace_id = ? AND l.target_dataset_id = ?
+                ORDER BY l.id
+                """, wid, did);
+        var downstream = db.queryForList("""
+                SELECT l.id, l.relation_type, l.transform_summary, l.created_at, l.job_id,
+                       l.target_dataset_id AS dataset_id, l.target_revision_id AS revision_id,
+                       td.slug, td.dataset_kind, td.master_domain,
+                       coalesce(tr.title, td.slug) AS title, tr.number AS version_number,
+                       j.code AS job_code, j.name AS job_name
+                FROM dataset_lineage l
+                JOIN dataset td ON td.id = l.target_dataset_id
+                LEFT JOIN revision tr ON tr.id = l.target_revision_id
+                LEFT JOIN ai_governance_job j ON j.id = l.job_id
+                WHERE l.workspace_id = ? AND l.source_dataset_id = ?
+                ORDER BY l.id
+                """, wid, did);
+        return Map.of("dataset_id", did, "upstream", upstream, "downstream", downstream);
     }
 
     List<Map<String, Object>> listManifest(long rid, String subset, String split, String pathPrefix) {
@@ -218,15 +300,35 @@ class DatasetService {
         check(card.slug() == null || card.slug().isBlank() || card.slug().equals(rev.get("slug")), "数据集标识不可变更");
         long newGen = curGen + 1;
         String summaryNote = changeSummary == null ? Objects.toString(rev.get("change_summary"), "") : Card.clean(changeSummary, 500);
+        String readmeVal = card.readmeMd().isEmpty() ? Objects.toString(rev.get("readme_md"), "") : card.readmeMd();
         db.update("""
-                UPDATE revision SET title=?, modality=?, task=?, summary=?, source=?, license=?, tags=?,
+                UPDATE revision SET title=?, modality=?, category=?, task=?, summary=?, readme_md=?, source=?, license=?, tags=?,
                 change_summary=?, generation=?, updated_at=clock_timestamp() WHERE id=?
-                """, card.title(), card.modality(), card.task(), card.summary(), card.source(),
+                """, card.title(), card.modality(), card.category(), card.task(), card.summary(), readmeVal, card.source(),
                 card.license(), card.tags(), summaryNote, newGen, rid);
         auth.recordContributor(rid, actor.userId(), "edit");
         audit.record(wid, did, rid, actor, "edit", "revision", String.valueOf(rid),
                 null, "SUCCESS", card.title(), Map.of("generation", newGen));
         return Map.of("ok", true, "generation", newGen);
+    }
+
+    @Transactional
+    Map<String, Object> updateReadme(Principal actor, long wid, long did, long rid, String readmeMd, Long expectedGen) {
+        auth.requireWorkspaceRole(actor, wid, "editor");
+        var rev = lockRevision(wid, did, rid, "DRAFT");
+        long curGen = ((Number) rev.get("generation")).longValue();
+        if (expectedGen != null && expectedGen != curGen) {
+            throw new ApiError(409, "GENERATION_CONFLICT", "草稿代次已变化（当前 " + curGen + "），请刷新",
+                    false, Map.of("current_generation", curGen));
+        }
+        String cleanDoc = Card.clean(readmeMd, 64000);
+        long newGen = curGen + 1;
+        db.update("UPDATE revision SET readme_md=?, generation=?, updated_at=clock_timestamp() WHERE id=?",
+                cleanDoc, newGen, rid);
+        auth.recordContributor(rid, actor.userId(), "edit");
+        audit.record(wid, did, rid, actor, "edit_readme", "revision", String.valueOf(rid),
+                null, "SUCCESS", "更新说明文档（" + cleanDoc.length() + " 字符）", Map.of("generation", newGen));
+        return Map.of("ok", true, "generation", newGen, "length", cleanDoc.length());
     }
 
     // Simple direct single-file upload endpoint for Web small-file UX (uses exact same LocalLakeStore + WorkerRunner + generation!)
@@ -487,11 +589,11 @@ class DatasetService {
             long newRid = db.queryForObject("""
                     INSERT INTO revision(
                         dataset_id, number, state, generation, parent_revision_id, rollback_from_revision_id,
-                        title, modality, task, summary, source, license, tags,
+                        title, modality, category, task, summary, readme_md, source, license, tags,
                         schema_version_id, spec_snapshot, spec_digest, manifest_digest, change_summary, created_by
                     )
                     SELECT dataset_id, ?, 'DRAFT', 1, id, ?,
-                           title, modality, task, summary, source, license, tags,
+                           title, modality, category, task, summary, readme_md, source, license, tags,
                            schema_version_id, spec_snapshot, spec_digest, manifest_digest, ?, ?
                     FROM revision WHERE id=? RETURNING id
                     """, Long.class, nextNum, rollbackFrom, changeSummary, actor.userId(), rid);

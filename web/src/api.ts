@@ -39,13 +39,18 @@ export type Card = {
   owner_id?: number
   archived: boolean
   default_revision_id?: number | null
+  dataset_kind?: 'RAW' | 'DERIVED' | 'MASTER_DATA'
+  master_domain?: string
+  entity_key_field?: string
   number: number
   state: 'DRAFT' | 'REVIEW' | 'PUBLISHED' | 'WITHDRAWN'
   generation: number
   title: string
   modality: string
+  category?: string
   task: string
   summary: string
+  readme_md?: string
   source: string
   license: string
   tags: string
@@ -63,8 +68,90 @@ export type Card = {
   missing_rows: number
   duplicate_rows: number
   samples: number
+  upstream_count?: number
+  downstream_count?: number
   published_number?: number | null
   published_revision_id?: number | null
+}
+
+export type DictOption = {
+  code: string
+  label: string
+  aliases?: string
+  description?: string
+  sort_order: number
+}
+
+export type DictOptionsMap = Record<string, DictOption[]>
+
+export type LineageEdge = {
+  id: number
+  dataset_id: number
+  revision_id?: number | null
+  slug: string
+  title: string
+  dataset_kind?: string
+  master_domain?: string
+  version_number?: number | null
+  relation_type: 'DERIVED_FROM' | 'MASTER_ENTITY_MERGE'
+  transform_summary: string
+  job_code?: string | null
+  job_name?: string | null
+  created_at: string
+}
+
+export type LineageInfo = {
+  dataset_id: number
+  upstream: LineageEdge[]
+  downstream: LineageEdge[]
+}
+
+export type GovernanceProvider = {
+  key: string
+  display_name: string
+  description: string
+  supported_job_types: ('DERIVED_DATASET' | 'MASTER_DATA')[]
+  config_schema: Record<string, string>
+}
+
+export type GovernanceJob = {
+  id: string
+  code: string
+  job_type: 'DERIVED_DATASET' | 'MASTER_DATA'
+  name: string
+  description: string
+  state: 'DRAFT' | 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED'
+  provider_key: string
+  source_inputs: { dataset_id: number; revision_id: number; slug: string; title: string; version_number: number }[]
+  target_dataset_id?: number | null
+  target_revision_id?: number | null
+  target_slug?: string | null
+  target_version?: number | null
+  master_domain: string
+  entity_key_field: string
+  result_summary: Record<string, unknown>
+  error_message: string
+  creator_name: string
+  created_at: string
+  finished_at?: string | null
+}
+
+export type AiQueryResponse = {
+  dataset_id: number
+  revision_id: number
+  version: string
+  total_matched: number
+  returned: number
+  columns: string[]
+  rows: Record<string, unknown>[]
+  groups: { group_key: string; row_count: number; value: unknown }[]
+  execution_ms: number
+}
+
+export const datasetKindLabels: Record<string, string> = {
+  RAW: '原始数据',
+  DERIVED: 'AI派生数据',
+  MASTER_DATA: '主题主数据',
 }
 
 export type Asset = {
@@ -105,6 +192,7 @@ export type RevisionDetail = {
   files: Asset[]
   blockers: string[]
   batches: Batch[]
+  lineage?: LineageInfo
 }
 
 export type DiffResult = {
@@ -157,6 +245,11 @@ export const states: Record<string, string> = {
   PENDING: '待激活',
   LOCKED: '已锁定',
   DISABLED: '已停用',
+  QUEUED: '排队中',
+  RUNNING: '执行中',
+  SUCCEEDED: '已完成',
+  FAILED: '失败',
+  CANCELLED: '已取消',
 }
 
 export const taskStates: Record<string, string> = {
@@ -177,6 +270,11 @@ export const taskStates: Record<string, string> = {
 export const actions: Record<string, string> = {
   create: '创建数据集',
   edit: '编辑卡片',
+  edit_readme: '更新说明文档',
+  ai_query: 'AI探索查询',
+  ai_governance_create: '创建AI治理任务',
+  ai_governance_run: '执行AI治理任务',
+  ai_governance_callback: 'AI治理外部回调',
   upload: '上传文件',
   unlink: '移除文件',
   submit: '提交审核',

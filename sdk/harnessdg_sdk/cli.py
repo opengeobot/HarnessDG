@@ -160,8 +160,47 @@ def cmd_verify(args):
     return EXIT_OK if res["ok"] else EXIT_PREFLIGHT
 
 
+def cmd_ai(args):
+    c = Client.from_profile(args.workspace)
+    if args.ai_cmd == "context":
+        data = c.ai_context()
+        _emit(data, args.json, f"{data['platform']} v{data['version']} · 数据集 {data['datasets_summary']['total_datasets']} · 字典 {len(data['dictionaries'])}")
+    elif args.ai_cmd == "search":
+        data = c.ai_catalog(
+            q=args.q or "", category=args.category or "", tag=args.tag or "",
+            modality=args.modality or "", task=args.task or "",
+            dataset_kind=args.kind or "", master_domain=args.domain or "",
+            limit=args.limit,
+        )
+        lines = [f"{i['slug']}\t{i['dataset_kind']}\t{i['category'] or '-'}\t{i['rows']}行\t{i['title']}" for i in data["items"]]
+        _emit(data, args.json, "\n".join(lines) or "(无匹配数据集)")
+    elif args.ai_cmd == "profile":
+        data = c.ai_profile(args.slug)
+        _emit(data, args.json)
+    elif args.ai_cmd == "query":
+        filters = json.loads(args.filters) if args.filters else []
+        select = [s.strip() for s in args.select.split(",") if s.strip()] if args.select else []
+        agg = json.loads(args.agg) if args.agg else None
+        data = c.ai_query(
+            args.slug, filters=filters, select=select, search=args.search or "",
+            group_by=args.group_by or "", agg=agg, limit=args.limit, offset=args.offset,
+        )
+        _emit(data, args.json)
+    elif args.ai_cmd == "lineage":
+        data = c.lineage(args.slug)
+        _emit(data, args.json)
+    elif args.ai_cmd == "governance":
+        if args.gov_cmd == "providers":
+            data = c.governance_providers()
+            _emit(data, args.json, "\n".join(f"{p['key']}\t{p['display_name']}\t{','.join(p['supported_job_types'])}" for p in data))
+        else:
+            data = c.list_governance_jobs()
+            _emit(data, args.json, "\n".join(f"{j['code']}\t{j['job_type']}\t{j['state']}\t{j.get('target_slug','')}" for j in data) or "(无任务)")
+    return EXIT_OK
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="hdg", description="HarnessDG V2.0 CLI")
+    parser = argparse.ArgumentParser(prog="hdg", description="HarnessDG V2.1 CLI (AI for Science)")
     parser.add_argument("--json", action="store_true")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -218,8 +257,41 @@ def main(argv=None):
     p_verf = sub.add_parser("verify")
     p_verf.add_argument("dir")
 
+    p_ai = sub.add_parser("ai", help="AI-friendly exploration, query & governance")
+    p_ai.add_argument("--workspace")
+    ai_sub = p_ai.add_subparsers(dest="ai_cmd", required=True)
+    ai_sub.add_parser("context")
+    p_ais = ai_sub.add_parser("search")
+    p_ais.add_argument("--q")
+    p_ais.add_argument("--category")
+    p_ais.add_argument("--tag")
+    p_ais.add_argument("--modality")
+    p_ais.add_argument("--task")
+    p_ais.add_argument("--kind")
+    p_ais.add_argument("--domain")
+    p_ais.add_argument("--limit", type=int, default=20)
+    p_aip = ai_sub.add_parser("profile")
+    p_aip.add_argument("slug")
+    p_aiq = ai_sub.add_parser("query")
+    p_aiq.add_argument("slug")
+    p_aiq.add_argument("--filters", help='JSON array, e.g. [{"field":"class_code","op":"eq","value":"WATER"}]')
+    p_aiq.add_argument("--select", help="Comma-separated fields")
+    p_aiq.add_argument("--search")
+    p_aiq.add_argument("--group-by")
+    p_aiq.add_argument("--agg", help='JSON object, e.g. {"op":"avg","field":"score"}')
+    p_aiq.add_argument("--limit", type=int, default=20)
+    p_aiq.add_argument("--offset", type=int, default=0)
+    p_ail = ai_sub.add_parser("lineage")
+    p_ail.add_argument("slug")
+    p_aig = ai_sub.add_parser("governance")
+    aig_sub = p_aig.add_subparsers(dest="gov_cmd", required=True)
+    aig_sub.add_parser("providers")
+    aig_sub.add_parser("list")
+
     args = parser.parse_args(argv)
     try:
+        if args.cmd == "ai":
+            return sys.exit(cmd_ai(args))
         if args.cmd == "doctor":
             return sys.exit(cmd_doctor(args))
         if args.cmd == "login":

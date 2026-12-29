@@ -167,9 +167,168 @@ class Client:
     def capabilities(self) -> dict:
         return self.json("GET", self._ws("/capabilities"))
 
-    def list_datasets(self, q: str = "", modality: str = "", state: str = "", sort: str = "updated") -> list:
-        qs = parse.urlencode({"q": q, "modality": modality, "state": state, "sort": sort})
+    def list_datasets(
+        self,
+        q: str = "",
+        modality: str = "",
+        state: str = "",
+        sort: str = "updated",
+        category: str = "",
+        tag: str = "",
+        dataset_kind: str = "",
+        master_domain: str = "",
+    ) -> list:
+        qs = parse.urlencode({
+            "q": q,
+            "modality": modality,
+            "state": state,
+            "sort": sort,
+            "category": category,
+            "tag": tag,
+            "dataset_kind": dataset_kind,
+            "master_domain": master_domain,
+        })
         return self.json("GET", self._ws(f"/datasets?{qs}"))
+
+    def dict_options(self, codes: Optional[List[str]] = None) -> dict:
+        qs = parse.urlencode({"codes": ",".join(codes)}) if codes else ""
+        path = f"/dictionaries/options?{qs}" if qs else "/dictionaries/options"
+        return self.json("GET", self._ws(path))
+
+    def suggest_slug(self, category: str = "") -> str:
+        qs = parse.urlencode({"category": category}) if category else ""
+        path = f"/datasets/suggest-slug?{qs}" if qs else "/datasets/suggest-slug"
+        return str(self.json("GET", self._ws(path))["slug"])
+
+    def create_dataset(
+        self,
+        title: str,
+        modality: str = "表格",
+        category: str = "",
+        task: str = "",
+        summary: str = "",
+        readme_md: str = "",
+        source: str = "实验室仪器采集",
+        license: str = "仅限内部科研",
+        tags: str = "",
+        slug: str = "",
+        dataset_kind: str = "RAW",
+        master_domain: str = "",
+        entity_key_field: str = "",
+        schema_version_id: Optional[int] = None,
+    ) -> dict:
+        return self.json("POST", self._ws("/datasets"), {
+            "slug": slug,
+            "title": title,
+            "modality": modality,
+            "category": category,
+            "task": task,
+            "summary": summary,
+            "readme_md": readme_md,
+            "source": source,
+            "license": license,
+            "tags": tags,
+            "dataset_kind": dataset_kind,
+            "master_domain": master_domain,
+            "entity_key_field": entity_key_field,
+            "schema_version_id": schema_version_id,
+        })
+
+    # --- AI for Science Exploration & Query APIs ---
+    def ai_context(self) -> dict:
+        return self.json("GET", self._ws("/ai/context"))
+
+    def ai_catalog(
+        self,
+        q: str = "",
+        category: str = "",
+        tag: str = "",
+        modality: str = "",
+        task: str = "",
+        dataset_kind: str = "",
+        master_domain: str = "",
+        state: str = "",
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        qs = parse.urlencode({
+            "q": q,
+            "category": category,
+            "tag": tag,
+            "modality": modality,
+            "task": task,
+            "dataset_kind": dataset_kind,
+            "master_domain": master_domain,
+            "state": state,
+            "limit": limit,
+            "offset": offset,
+        })
+        return self.json("GET", self._ws(f"/ai/catalog?{qs}"))
+
+    def ai_profile(self, slug_or_id: str | int, revision_id: Optional[int] = None) -> dict:
+        did = self.dataset(slug_or_id).id
+        qs = f"?revision_id={int(revision_id)}" if revision_id else ""
+        return self.json("GET", self._ws(f"/ai/datasets/{did}/profile{qs}"))
+
+    def ai_query(
+        self,
+        slug_or_id: str | int,
+        filters: Optional[List[dict]] = None,
+        select: Optional[List[str]] = None,
+        search: str = "",
+        subset: str = "",
+        split: str = "",
+        group_by: str = "",
+        agg: Optional[dict] = None,
+        limit: int = 20,
+        offset: int = 0,
+        revision_id: Optional[int] = None,
+    ) -> dict:
+        did = self.dataset(slug_or_id).id
+        body: dict = {"limit": limit, "offset": offset}
+        if filters:
+            body["filters"] = filters
+        if select:
+            body["select"] = select
+        if search:
+            body["search"] = search
+        if subset:
+            body["subset"] = subset
+        if split:
+            body["split"] = split
+        if group_by:
+            body["group_by"] = group_by
+        if agg:
+            body["agg"] = agg
+        if revision_id:
+            body["revision_id"] = int(revision_id)
+        return self.json("POST", self._ws(f"/ai/datasets/{did}/query"), body)
+
+    def lineage(self, slug_or_id: str | int) -> dict:
+        did = self.dataset(slug_or_id).id
+        return self.json("GET", self._ws(f"/ai/datasets/{did}/lineage"))
+
+    # --- AI Data Governance Extension APIs ---
+    def governance_providers(self) -> list:
+        return self.json("GET", self._ws("/ai/governance/providers"))
+
+    def list_governance_jobs(self) -> list:
+        return self.json("GET", self._ws("/ai/governance/jobs"))
+
+    def create_governance_job(self, payload: dict) -> dict:
+        return self.json("POST", self._ws("/ai/governance/jobs"), payload)
+
+    def run_governance_job(self, job_id: str) -> dict:
+        return self.json("POST", self._ws(f"/ai/governance/jobs/{job_id}/run"))
+
+    def complete_governance_job(self, job_id: str, state: str = "SUCCEEDED", result_summary: Optional[dict] = None,
+                                readme_md: str = "", error_message: str = "") -> dict:
+        return self.json("POST", self._ws(f"/ai/governance/jobs/{job_id}/callback"), {
+            "state": state,
+            "result_summary": result_summary or {},
+            "readme_md": readme_md,
+            "error_message": error_message,
+        })
 
     def dataset(self, slug_or_id: str | int) -> "DatasetRef":
         if isinstance(slug_or_id, int) or (isinstance(slug_or_id, str) and slug_or_id.isdigit()):

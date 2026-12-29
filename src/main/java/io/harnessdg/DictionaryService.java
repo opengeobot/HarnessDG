@@ -515,4 +515,137 @@ class DictionaryService {
             throw new IllegalStateException(e);
         }
     }
+
+    static final List<String> BUILTIN_OPTION_CODES = List.of(
+            "ds_modality", "ds_category", "ds_task", "ds_source",
+            "ds_license", "ds_tag", "ds_kind", "master_domain"
+    );
+
+    Map<String, List<Map<String, Object>>> getPublishedOptions(long wid, List<String> requestedCodes) {
+        Set<String> codeSet = new LinkedHashSet<>(BUILTIN_OPTION_CODES);
+        if (requestedCodes != null) {
+            for (String c : requestedCodes) {
+                if (c != null && !c.isBlank()) codeSet.add(c.strip());
+            }
+        }
+        Map<String, List<Map<String, Object>>> out = new LinkedHashMap<>();
+        for (String code : codeSet) {
+            var rows = db.queryForList("""
+                    SELECT i.code, i.label, i.aliases, i.description, i.sort_order
+                    FROM dictionary d
+                    JOIN dict_version v ON v.id = (
+                        SELECT id FROM dict_version
+                        WHERE dictionary_id = d.id AND state = 'PUBLISHED'
+                        ORDER BY version DESC LIMIT 1
+                    )
+                    JOIN dict_item i ON i.dict_version_id = v.id
+                    WHERE d.workspace_id = ? AND d.code = ? AND i.status = 'ACTIVE'
+                    ORDER BY i.sort_order, i.code
+                    """, wid, code);
+            out.put(code, rows);
+        }
+        return out;
+    }
+
+    @Transactional
+    void seedDefaultDictionaries(long wid, Long ownerId) {
+        record SeedItem(String code, String label, int order, String desc) {}
+        record SeedDict(String code, String name, String desc, List<SeedItem> items) {}
+        List<SeedDict> seeds = List.of(
+                new SeedDict("ds_modality", "数据模态", "控制数据集创建与筛选的主要模态下拉选项", List.of(
+                        new SeedItem("表格", "表格", 10, "CSV / JSON / JSONL 结构化表数据"),
+                        new SeedItem("图像", "图像", 20, "影像与显微图像数据"),
+                        new SeedItem("文本", "文本", 30, "文献、报告与记录文本"),
+                        new SeedItem("音频", "音频", 40, "声学与波形音频数据"),
+                        new SeedItem("视频", "视频", 50, "实验与监测视频流"),
+                        new SeedItem("多模态", "多模态", 60, "跨模态联合数据集"),
+                        new SeedItem("光谱/遥感", "光谱/遥感", 70, "高光谱、遥感与波谱数据"),
+                        new SeedItem("生物/组学", "生物/组学", 80, "基因、蛋白与临床组学数据"),
+                        new SeedItem("点云/空间", "点云/空间", 90, "三维点云与空间矢量数据"),
+                        new SeedItem("其他", "其他", 100, "其他科学数据模态")
+                )),
+                new SeedDict("ds_category", "数据分类", "控制数据集目录分类与筛选下拉选项", List.of(
+                        new SeedItem("基础观测", "基础观测", 10, "原始台站与传感器观测数据"),
+                        new SeedItem("实验记录", "实验记录", 20, "湿实验或台架实验记录"),
+                        new SeedItem("遥感影像", "遥感影像", 30, "卫星与无人机遥感数据"),
+                        new SeedItem("生命科学", "生命科学", 40, "生物医学与分子科学数据"),
+                        new SeedItem("临床受试者", "临床受试者", 50, "临床队列与受试者记录"),
+                        new SeedItem("设备监测", "设备监测", 60, "科研仪器与设备运行遥测"),
+                        new SeedItem("仿真合成", "仿真合成", 70, "物理模拟与合成基准数据"),
+                        new SeedItem("基准评测", "基准评测", 80, "AI 模型评测基准集"),
+                        new SeedItem("主题主数据", "主题主数据", 90, "跨数据集融合生成的黄金主数据")
+                )),
+                new SeedDict("ds_task", "研究任务", "控制数据集研究任务下拉选项", List.of(
+                        new SeedItem("地物分类", "地物分类", 10, "遥感或地表分类任务"),
+                        new SeedItem("回归预测", "回归预测", 20, "连续物理量预测任务"),
+                        new SeedItem("目标检测", "目标检测", 30, "定位与检测任务"),
+                        new SeedItem("语义分割", "语义分割", 40, "像素级或体素级分割"),
+                        new SeedItem("多模态对齐", "多模态对齐", 50, "跨模态表征与对齐"),
+                        new SeedItem("实体主数据融合", "实体主数据融合", 60, "多源实体对齐与黄金主数据构建"),
+                        new SeedItem("时序预测", "时序预测", 70, "观测序列预测与重构"),
+                        new SeedItem("科学问答与检索", "科学问答与检索", 80, "面向科学文献与数据的 RAG 检索"),
+                        new SeedItem("异常检测", "异常检测", 90, "仪器故障或离群观测检测"),
+                        new SeedItem("其他", "其他", 100, "其他研究任务")
+                )),
+                new SeedDict("ds_source", "数据来源", "控制数据集来源下拉选项", List.of(
+                        new SeedItem("实验室仪器采集", "实验室仪器采集", 10, "本机构实验室原始采集"),
+                        new SeedItem("合作科研机构共享", "合作科研机构共享", 20, "合作单位授权共享"),
+                        new SeedItem("公开科研库整理", "公开科研库整理", 30, "公开科学数据集清洗整理"),
+                        new SeedItem("历史系统迁移", "历史系统迁移", 40, "存量业务系统迁移归档"),
+                        new SeedItem("本地仿真合成", "本地仿真合成", 50, "本地脚本或物理仿真生成"),
+                        new SeedItem("AI治理派生", "AI治理派生", 60, "由平台 AI 数据治理任务生成")
+                )),
+                new SeedDict("ds_license", "授权协议", "控制数据集授权条件与使用范围下拉选项", List.of(
+                        new SeedItem("仅限内部科研", "仅限内部科研", 10, "仅限工作区授权成员科研使用"),
+                        new SeedItem("CC-BY-4.0", "CC-BY-4.0", 20, "署名 4.0 国际许可协议"),
+                        new SeedItem("CC0-1.0", "CC0-1.0", 30, "公共领域贡献声明"),
+                        new SeedItem("MIT", "MIT", 40, "MIT 开源许可协议"),
+                        new SeedItem("Apache-2.0", "Apache-2.0", 50, "Apache 2.0 许可协议"),
+                        new SeedItem("受控审批使用", "受控审批使用", 60, "需单独审批并签署使用协议")
+                )),
+                new SeedDict("ds_tag", "数据标签", "控制数据集快捷打标签多选候选字典", List.of(
+                        new SeedItem("高质量基准", "高质量基准", 10, "已通过人工与自动质检的基准集"),
+                        new SeedItem("需脱敏", "需脱敏", 20, "含敏感信息，使用前需脱敏处理"),
+                        new SeedItem("含时空坐标", "含时空坐标", 30, "记录包含时间戳或空间经纬度"),
+                        new SeedItem("多源融合", "多源融合", 40, "由多个来源数据集融合构建"),
+                        new SeedItem("AI治理产物", "AI治理产物", 50, "经 AI 治理流水线清洗或生成"),
+                        new SeedItem("主题主数据", "主题主数据", 60, "面向核心实体的主题主数据集"),
+                        new SeedItem("持续更新", "持续更新", 70, "持续采集与迭代的版本化数据集"),
+                        new SeedItem("已校准", "已校准", 80, "完成仪器标定或标准编码映射")
+                )),
+                new SeedDict("ds_kind", "数据集形态", "区分原始数据、AI治理派生数据与主题主数据", List.of(
+                        new SeedItem("RAW", "原始数据集", 10, "直接采集或导入的原始数据集"),
+                        new SeedItem("DERIVED", "AI治理派生数据集", 20, "经 AI 治理流水线加工生成的新数据集"),
+                        new SeedItem("MASTER_DATA", "主题主数据集", 30, "按核心实体融合构建的主题主数据集")
+                )),
+                new SeedDict("master_domain", "主数据主题域", "定义主题主数据集所属实体域，支持持续扩展", List.of(
+                        new SeedItem("subject", "受试者主数据", 10, "以受试者唯一标识为核心的主数据集"),
+                        new SeedItem("device", "设备主数据", 20, "以设备/仪器标识为核心的主数据集"),
+                        new SeedItem("specimen", "样本/标本主数据", 30, "以标本或样本编号为核心的主数据集"),
+                        new SeedItem("site", "观测站点主数据", 40, "以台站/采样点为核心的主数据集"),
+                        new SeedItem("experiment", "实验批次主数据", 50, "以实验批次为主线的主数据集")
+                ))
+        );
+        for (var sd : seeds) {
+            db.update("""
+                    INSERT INTO dictionary(workspace_id, code, name, category, description, structure, owner_id)
+                    VALUES (?, ?, ?, '系统内置', ?, 'FLAT', ?)
+                    ON CONFLICT (workspace_id, code) DO NOTHING
+                    """, wid, sd.code(), sd.name(), sd.desc(), ownerId);
+            Long dId = db.queryForObject("SELECT id FROM dictionary WHERE workspace_id=? AND code=?", Long.class, wid, sd.code());
+            Integer vCnt = db.queryForObject("SELECT count(*) FROM dict_version WHERE dictionary_id=?", Integer.class, dId);
+            if (vCnt == null || vCnt == 0) {
+                Long vId = db.queryForObject("""
+                        INSERT INTO dict_version(dictionary_id, version, state, note, published_by, published_at)
+                        VALUES (?, 1, 'PUBLISHED', 'V2.1 系统预置', ?, now()) RETURNING id
+                        """, Long.class, dId, ownerId);
+                for (var it : sd.items()) {
+                    db.update("""
+                            INSERT INTO dict_item(dict_version_id, code, label, sort_order, status, description)
+                            VALUES (?,?,?,?, 'ACTIVE', ?)
+                            """, vId, it.code(), it.label(), it.order(), it.desc());
+                }
+            }
+        }
+    }
 }

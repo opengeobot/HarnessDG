@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react'
+import { FormEvent, ReactNode, useEffect, useState } from 'react'
 import {
   Archive,
   ArchiveRestore,
@@ -17,7 +17,21 @@ import {
   Undo2,
   UploadCloud,
 } from 'lucide-react'
-import { api, Asset, Card, date, DiffResult, RevisionDetail, size, states, Workspace } from './api'
+import {
+  AiQueryResponse,
+  api,
+  Asset,
+  Card,
+  date,
+  datasetKindLabels,
+  DictOption,
+  DictOptionsMap,
+  DiffResult,
+  RevisionDetail,
+  size,
+  states,
+  Workspace,
+} from './api'
 import { HistoryTable, Mark, Modal, modalityIcons, StateBadge } from './shared'
 
 function PreviewModal({
@@ -171,6 +185,98 @@ function PreviewModal({
   )
 }
 
+function SimpleMarkdown({ content }: { content: string }) {
+  if (!content.trim()) {
+    return <p className="muted">暂无数据集说明文档。编辑草稿后可在此维护 Markdown 文档。</p>
+  }
+  const lines = content.replace(/\r\n/g, '\n').split('\n')
+  const blocks: ReactNode[] = []
+  let i = 0
+  while (i < lines.length) {
+    const line = lines[i]
+    if (line.startsWith('```')) {
+      const codeLines: string[] = []
+      i++
+      while (i < lines.length && !lines[i].startsWith('```')) {
+        codeLines.push(lines[i])
+        i++
+      }
+      blocks.push(<pre key={`pre-${i}`}><code>{codeLines.join('\n')}</code></pre>)
+      i++
+      continue
+    }
+    if (line.startsWith('|') && i + 1 < lines.length && lines[i + 1].includes('---')) {
+      const header = line.split('|').map((s) => s.trim()).filter(Boolean)
+      i += 2
+      const rows: string[][] = []
+      while (i < lines.length && lines[i].startsWith('|')) {
+        rows.push(lines[i].split('|').map((s) => s.trim()).filter(Boolean))
+        i++
+      }
+      blocks.push(
+        <div className="scroll" key={`tbl-${i}`}>
+          <table>
+            <thead><tr>{header.map((h, idx) => <th key={idx}>{h}</th>)}</tr></thead>
+            <tbody>{rows.map((r, ri) => <tr key={ri}>{r.map((cell, ci) => <td key={ci}>{cell}</td>)}</tr>)}</tbody>
+          </table>
+        </div>,
+      )
+      continue
+    }
+    if (line.startsWith('### ')) {
+      blocks.push(<h3 key={`h3-${i}`}>{line.slice(4)}</h3>)
+    } else if (line.startsWith('## ')) {
+      blocks.push(<h2 key={`h2-${i}`}>{line.slice(3)}</h2>)
+    } else if (line.startsWith('# ')) {
+      blocks.push(<h1 key={`h1-${i}`}>{line.slice(2)}</h1>)
+    } else if (line.startsWith('- ') || line.startsWith('* ')) {
+      const items: string[] = []
+      while (i < lines.length && (lines[i].startsWith('- ') || lines[i].startsWith('* '))) {
+        items.push(lines[i].slice(2))
+        i++
+      }
+      blocks.push(<ul key={`ul-${i}`}>{items.map((it, idx) => <li key={idx}>{it}</li>)}</ul>)
+      continue
+    } else if (line.trim()) {
+      blocks.push(<p key={`p-${i}`}>{line}</p>)
+    }
+    i++
+  }
+  return <div className="mdDoc">{blocks}</div>
+}
+
+function DictSelect({
+  label,
+  value,
+  options,
+  allowEmpty = false,
+  emptyLabel = '请选择',
+  onChange,
+}: {
+  label: string
+  value: string
+  options: DictOption[]
+  allowEmpty?: boolean
+  emptyLabel?: string
+  onChange: (v: string) => void
+}) {
+  const hasCurrent = !value || options.some((o) => o.code === value || o.label === value)
+  return (
+    <label>
+      {label}
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
+        {allowEmpty && <option value="">{emptyLabel}</option>}
+        {!hasCurrent && <option value={value}>{value}（历史值）</option>}
+        {options.map((o) => (
+          <option key={o.code} value={o.code}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
 export function CardModal({
   workspaceId,
   card,
@@ -185,24 +291,76 @@ export function CardModal({
   const [form, setForm] = useState({
     title: card?.title || '',
     slug: card?.slug || '',
+    dataset_kind: card?.dataset_kind || 'RAW',
+    master_domain: card?.master_domain || '',
+    entity_key_field: card?.entity_key_field || '',
     modality: card?.modality || '表格',
+    category: card?.category || '',
     task: card?.task || '',
     summary: card?.summary || '',
+    readme_md: card?.readme_md || '',
     source: card?.source || '',
     license: card?.license || '',
     tags: card?.tags || '',
     change_summary: card?.change_summary || '',
   })
+  const [dictOpts, setDictOpts] = useState<DictOptionsMap>({})
+  const [customTag, setCustomTag] = useState('')
+  const [slugEditable, setSlugEditable] = useState(false)
   const [schemas, setSchemas] = useState<{ id: number; name: string; code: string; published_version_id?: number; published_version?: number }[]>([])
   const [schemaVersionId, setSchemaVersionId] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
+  async function fetchSuggestedSlug(cat = '') {
+    try {
+      const res = await api<{ slug: string }>(`/workspaces/${workspaceId}/datasets/suggest-slug?category=${encodeURIComponent(cat)}`)
+      setForm((prev) => ({ ...prev, slug: res.slug }))
+    } catch {}
+  }
+
   useEffect(() => {
+    api<DictOptionsMap>(`/workspaces/${workspaceId}/dictionaries/options`)
+      .then((opts) => {
+        setDictOpts(opts)
+        if (!card) {
+          setForm((prev) => ({
+            ...prev,
+            modality: prev.modality || opts.ds_modality?.[0]?.code || '表格',
+            category: prev.category || opts.ds_category?.[0]?.code || '',
+            task: prev.task || opts.ds_task?.[0]?.code || '',
+            source: prev.source || opts.ds_source?.[0]?.code || '',
+            license: prev.license || opts.ds_license?.[0]?.code || '',
+          }))
+        }
+      })
+      .catch(() => {})
     if (!card) {
+      fetchSuggestedSlug()
       api<typeof schemas>(`/workspaces/${workspaceId}/schemas`).then(setSchemas).catch(() => {})
     }
   }, [workspaceId, card])
+
+  const selectedTags = form.tags
+    .split(/[,，]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+
+  function toggleTag(tag: string) {
+    const set = new Set(selectedTags)
+    if (set.has(tag)) set.delete(tag)
+    else set.add(tag)
+    setForm({ ...form, tags: [...set].join(',') })
+  }
+
+  function addCustomTag() {
+    const t = customTag.trim()
+    if (!t) return
+    if (!selectedTags.includes(t)) {
+      setForm({ ...form, tags: [...selectedTags, t].join(',') })
+    }
+    setCustomTag('')
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault()
@@ -228,8 +386,25 @@ export function CardModal({
     }
   }
 
+  const modalityOptions = dictOpts.ds_modality?.length
+    ? dictOpts.ds_modality
+    : Object.keys(modalityIcons).map((m, i) => ({ code: m, label: m, sort_order: i }))
+  const categoryOptions = dictOpts.ds_category || []
+  const taskOptions = dictOpts.ds_task || []
+  const sourceOptions = dictOpts.ds_source || []
+  const licenseOptions = dictOpts.ds_license || []
+  const tagOptions = dictOpts.ds_tag || []
+  const kindOptions = dictOpts.ds_kind?.length
+    ? dictOpts.ds_kind
+    : [
+        { code: 'RAW', label: '原始数据集', sort_order: 10 },
+        { code: 'DERIVED', label: 'AI治理派生数据集', sort_order: 20 },
+        { code: 'MASTER_DATA', label: '主题主数据集', sort_order: 30 },
+      ]
+  const domainOptions = dictOpts.master_domain || []
+
   return (
-    <Modal title={card ? '编辑数据集卡片' : '新建数据集'} close={close}>
+    <Modal title={card ? '编辑数据集卡片' : '新建数据集'} close={close} wide>
       <form onSubmit={submit}>
         <div className="pair">
           <label>
@@ -237,23 +412,113 @@ export function CardModal({
             <input required maxLength={100} value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="例如 城市地表调查" />
           </label>
           <label>
-            唯一标识 *
-            <input required disabled={!!card} maxLength={96} value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} placeholder="survey/land-cover" />
+            唯一标识 *（系统自动生成）
+            <div className="slugRow">
+              <input
+                required
+                readOnly={!card && !slugEditable}
+                disabled={!!card}
+                maxLength={96}
+                value={form.slug}
+                onChange={(e) => setForm({ ...form, slug: e.target.value })}
+                placeholder="自动生成中…"
+              />
+              {!card && (
+                <>
+                  <button type="button" className="compactBtn" onClick={() => fetchSuggestedSlug(form.category)}>
+                    重新生成
+                  </button>
+                  <button type="button" className="compactBtn" onClick={() => setSlugEditable((v) => !v)}>
+                    {slugEditable ? '锁定' : '自定义'}
+                  </button>
+                </>
+              )}
+            </div>
           </label>
         </div>
         <div className="pair">
-          <label>
-            主要模态
-            <select value={form.modality} onChange={(e) => setForm({ ...form, modality: e.target.value })}>
-              {Object.keys(modalityIcons).map((m) => (
-                <option key={m}>{m}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            任务
-            <input maxLength={80} value={form.task} onChange={(e) => setForm({ ...form, task: e.target.value })} placeholder="例如 地物分类" />
-          </label>
+          <DictSelect
+            label="主要模态（字典）"
+            value={form.modality}
+            options={modalityOptions}
+            onChange={(v) => setForm({ ...form, modality: v })}
+          />
+          <DictSelect
+            label="数据分类（字典）"
+            value={form.category}
+            options={categoryOptions}
+            allowEmpty
+            emptyLabel="未分类"
+            onChange={(v) => setForm({ ...form, category: v })}
+          />
+        </div>
+        <div className="pair">
+          <DictSelect
+            label="研究任务（字典）"
+            value={form.task}
+            options={taskOptions}
+            allowEmpty
+            emptyLabel="待选择任务"
+            onChange={(v) => setForm({ ...form, task: v })}
+          />
+          {!card ? (
+            <DictSelect
+              label="数据集形态（字典）"
+              value={form.dataset_kind}
+              options={kindOptions}
+              onChange={(v) => setForm({ ...form, dataset_kind: v as 'RAW' | 'DERIVED' | 'MASTER_DATA' })}
+            />
+          ) : (
+            <DictSelect
+              label="授权条件（字典）"
+              value={form.license}
+              options={licenseOptions}
+              allowEmpty
+              emptyLabel="待选择授权协议"
+              onChange={(v) => setForm({ ...form, license: v })}
+            />
+          )}
+        </div>
+        {!card && form.dataset_kind === 'MASTER_DATA' && (
+          <div className="pair">
+            <DictSelect
+              label="主数据主题域（字典）"
+              value={form.master_domain}
+              options={domainOptions}
+              allowEmpty
+              emptyLabel="请选择主题域"
+              onChange={(v) => setForm({ ...form, master_domain: v })}
+            />
+            <label>
+              实体主键字段
+              <input value={form.entity_key_field} onChange={(e) => setForm({ ...form, entity_key_field: e.target.value })} placeholder="如 subject_id / device_id" />
+            </label>
+          </div>
+        )}
+        <div className="pair">
+          <DictSelect
+            label="数据来源（字典）"
+            value={form.source}
+            options={sourceOptions}
+            allowEmpty
+            emptyLabel="待选择数据来源"
+            onChange={(v) => setForm({ ...form, source: v })}
+          />
+          {!card ? (
+            <DictSelect
+              label="授权条件（字典）"
+              value={form.license}
+              options={licenseOptions}
+              allowEmpty
+              emptyLabel="待选择授权协议"
+              onChange={(v) => setForm({ ...form, license: v })}
+            />
+          ) : (
+            <label>
+              变更说明
+              <input maxLength={500} value={form.change_summary} onChange={(e) => setForm({ ...form, change_summary: e.target.value })} placeholder="简述本版修改内容" />
+            </label>
+          )}
         </div>
         {!card && schemas.some((s) => s.published_version_id) && (
           <label>
@@ -271,29 +536,56 @@ export function CardModal({
           </label>
         )}
         <label>
-          简介及用途
-          <textarea rows={3} maxLength={2000} value={form.summary} onChange={(e) => setForm({ ...form, summary: e.target.value })} />
+          数据标签（点击字典标签多选，也可补充自定义标签）
+          <div className="tagPicker">
+            <div className="tagChipRow">
+              {tagOptions.map((o) => {
+                const active = selectedTags.includes(o.code)
+                return (
+                  <button
+                    key={o.code}
+                    type="button"
+                    className={`tagChip ${active ? 'selected' : ''}`}
+                    onClick={() => toggleTag(o.code)}
+                  >
+                    {active ? '✓ ' : '+ '}{o.label}
+                  </button>
+                )
+              })}
+            </div>
+            <div className="slugRow">
+              <input
+                value={customTag}
+                onChange={(e) => setCustomTag(e.target.value)}
+                placeholder="输入自定义标签后点击添加"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    addCustomTag()
+                  }
+                }}
+              />
+              <button type="button" className="compactBtn" onClick={addCustomTag}>添加标签</button>
+            </div>
+            {selectedTags.length > 0 && (
+              <div className="tagChipRow">
+                {selectedTags.map((t) => (
+                  <button key={t} type="button" className="tagChip selected" onClick={() => toggleTag(t)}>
+                    {t} ×
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </label>
         <label>
-          数据来源
-          <input maxLength={500} value={form.source} onChange={(e) => setForm({ ...form, source: e.target.value })} />
+          简介及用途
+          <textarea rows={2} maxLength={2000} value={form.summary} onChange={(e) => setForm({ ...form, summary: e.target.value })} />
         </label>
-        <div className="pair">
-          <label>
-            授权条件
-            <input maxLength={200} value={form.license} onChange={(e) => setForm({ ...form, license: e.target.value })} />
-          </label>
-          <label>
-            标签
-            <input maxLength={200} value={form.tags} onChange={(e) => setForm({ ...form, tags: e.target.value })} placeholder="用逗号分隔" />
-          </label>
-        </div>
-        {card && (
-          <label>
-            变更说明
-            <input maxLength={500} value={form.change_summary} onChange={(e) => setForm({ ...form, change_summary: e.target.value })} placeholder="简述本版修改内容" />
-          </label>
-        )}
+        <label>
+          数据集说明文档（Markdown，可选）
+          <textarea rows={4} maxLength={64000} value={form.readme_md} onChange={(e) => setForm({ ...form, readme_md: e.target.value })} placeholder="# 数据集说明&#10;- 采集背景&#10;- 字段解释&#10;- 推荐 AI 用法" />
+        </label>
         {error && <p className="error">{error}</p>}
         <footer>
           <button type="button" onClick={close}>
@@ -319,8 +611,17 @@ export function DatasetDetailPage({
   refreshToken: number
   onReload: (datasetId: number, revId?: number) => void
 }) {
-  const { card: c, files, versions, blockers, batches } = detail
-  const [tab, setTab] = useState<'files' | 'diff' | 'card' | 'quality' | 'audit'>('files')
+  const { card: c, files, versions, blockers, batches, lineage } = detail
+  const [tab, setTab] = useState<'files' | 'readme' | 'ai' | 'diff' | 'card' | 'quality' | 'audit'>('files')
+  const [readmeEdit, setReadmeEdit] = useState(false)
+  const [readmeDraft, setReadmeDraft] = useState(c.readme_md || '')
+  const [aiSearch, setAiSearch] = useState('')
+  const [aiField, setAiField] = useState('')
+  const [aiOp, setAiOp] = useState('eq')
+  const [aiValue, setAiValue] = useState('')
+  const [aiGroupBy, setAiGroupBy] = useState('')
+  const [aiResult, setAiResult] = useState<AiQueryResponse>()
+  const [aiBusy, setAiBusy] = useState(false)
   const [group, setGroup] = useState('')
   const [modal, setModal] = useState<'' | 'edit' | 'upload' | 'reject' | 'withdraw' | 'sdk'>('')
   const [preview, setPreview] = useState<Asset>()
@@ -496,6 +797,8 @@ export function DatasetDetailPage({
 
       <nav className="tabs">
         <button className={tab === 'files' ? 'active' : ''} onClick={() => setTab('files')}>文件与预览</button>
+        <button className={tab === 'readme' ? 'active' : ''} onClick={() => { setReadmeDraft(c.readme_md || ''); setTab('readme') }}>说明文档</button>
+        <button className={tab === 'ai' ? 'active' : ''} onClick={() => setTab('ai')}>血缘与 AI 探索</button>
         <button className={tab === 'diff' ? 'active' : ''} onClick={() => setTab('diff')}>版本对比</button>
         <button className={tab === 'card' ? 'active' : ''} onClick={() => setTab('card')}>数据集卡片</button>
         <button className={tab === 'quality' ? 'active' : ''} onClick={() => setTab('quality')}>
@@ -633,17 +936,185 @@ export function DatasetDetailPage({
         </div>
       )}
 
+      {tab === 'readme' && (
+        <section className="card pad">
+          <div className="cardHead" style={{ padding: '0 0 12px 0', marginBottom: 14 }}>
+            <strong>数据集说明文档（Markdown）</strong>
+            {isDraft && !readmeEdit && (
+              <button onClick={() => { setReadmeDraft(c.readme_md || ''); setReadmeEdit(true) }}>
+                编辑说明文档
+              </button>
+            )}
+          </div>
+          {readmeEdit ? (
+            <div>
+              <textarea
+                aria-label="数据集说明文档编辑器"
+                rows={12}
+                style={{ width: '100%', fontFamily: 'ui-monospace, monospace' }}
+                value={readmeDraft}
+                onChange={(e) => setReadmeDraft(e.target.value)}
+                placeholder="# 数据集说明&#10;&#10;## 数据背景&#10;..."
+              />
+              <div className="btnRow" style={{ marginTop: 12, justifyContent: 'flex-end' }}>
+                <button onClick={() => setReadmeEdit(false)}>取消</button>
+                <button
+                  className="primary"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true)
+                    setError('')
+                    try {
+                      await api(`${baseRev}/readme`, 'PUT', { readme_md: readmeDraft, expected_generation: c.generation })
+                      setReadmeEdit(false)
+                      onReload(c.dataset_id, c.id)
+                    } catch (e) {
+                      setError((e as Error).message)
+                    } finally {
+                      setBusy(false)
+                    }
+                  }}
+                >
+                  保存说明文档
+                </button>
+              </div>
+            </div>
+          ) : (
+            <SimpleMarkdown content={c.readme_md || ''} />
+          )}
+        </section>
+      )}
+
+      {tab === 'ai' && (
+        <div className="pageStack">
+          <div className="lineageGrid">
+            <section className="card pad">
+              <h2>上游来源血缘（{lineage?.upstream?.length || 0}）</h2>
+              {lineage?.upstream?.length ? (
+                <ul>
+                  {lineage.upstream.map((edge) => (
+                    <li key={edge.id} style={{ marginTop: 8 }}>
+                      <button className="textLink inline" onClick={() => onReload(edge.dataset_id, edge.revision_id || undefined)}>
+                        {edge.title} ({edge.slug})
+                      </button>{' '}
+                      <small className="muted">v{edge.version_number || '?'} · {edge.relation_type}</small>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="muted" style={{ marginTop: 8 }}>无上游血缘（原始采集数据集）。</p>
+              )}
+            </section>
+            <section className="card pad">
+              <h2>下游派生 / 主数据（{lineage?.downstream?.length || 0}）</h2>
+              {lineage?.downstream?.length ? (
+                <ul>
+                  {lineage.downstream.map((edge) => (
+                    <li key={edge.id} style={{ marginTop: 8 }}>
+                      <button className="textLink inline" onClick={() => onReload(edge.dataset_id, edge.revision_id || undefined)}>
+                        {edge.title} ({edge.slug})
+                      </button>{' '}
+                      <span className={`kindBadge ${edge.dataset_kind || 'DERIVED'}`}>
+                        {datasetKindLabels[edge.dataset_kind || 'DERIVED'] || edge.dataset_kind}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="muted" style={{ marginTop: 8 }}>尚未被 AI 治理任务派生为新数据集或主题主数据。</p>
+              )}
+            </section>
+          </div>
+
+          <section className="card pad">
+            <h2 style={{ marginBottom: 10 }}>AI 友好结构化探索查询</h2>
+            <div className="aiQueryBar">
+              <input placeholder="关键词检索（可选）" value={aiSearch} onChange={(e) => setAiSearch(e.target.value)} />
+              <input placeholder="字段名（如 class_code）" value={aiField} onChange={(e) => setAiField(e.target.value)} />
+              <select aria-label="比较运算符" value={aiOp} onChange={(e) => setAiOp(e.target.value)}>
+                <option value="eq">等于 (eq)</option>
+                <option value="contains">包含 (contains)</option>
+                <option value="gte">≥ (gte)</option>
+                <option value="lte">≤ (lte)</option>
+                <option value="not_null">非空</option>
+              </select>
+              <input placeholder="比较值" value={aiValue} onChange={(e) => setAiValue(e.target.value)} />
+              <input placeholder="分组字段（可选）" value={aiGroupBy} onChange={(e) => setAiGroupBy(e.target.value)} />
+              <button
+                className="primary"
+                disabled={aiBusy}
+                onClick={async () => {
+                  setAiBusy(true)
+                  setError('')
+                  try {
+                    const filters = aiField.trim()
+                      ? [{ field: aiField.trim(), op: aiOp, value: aiValue }]
+                      : []
+                    const res = await api<AiQueryResponse>(
+                      `/workspaces/${workspace.id}/ai/datasets/${c.dataset_id}/query`,
+                      'POST',
+                      { revision_id: c.id, search: aiSearch, filters, group_by: aiGroupBy.trim(), limit: 20 },
+                    )
+                    setAiResult(res)
+                  } catch (e) {
+                    setError((e as Error).message)
+                  } finally {
+                    setAiBusy(false)
+                  }
+                }}
+              >
+                {aiBusy ? '查询中…' : '执行 AI 探索查询'}
+              </button>
+            </div>
+            {aiResult && (
+              <div style={{ marginTop: 14 }}>
+                <p className="muted">
+                  命中 <b>{aiResult.total_matched}</b> 条，返回 <b>{aiResult.returned}</b> 条，耗时 {aiResult.execution_ms} ms
+                </p>
+                {aiResult.groups?.length > 0 && (
+                  <div className="scroll" style={{ marginTop: 10 }}>
+                    <table>
+                      <thead><tr><th>分组值</th><th>记录数</th><th>聚合值</th></tr></thead>
+                      <tbody>
+                        {aiResult.groups.map((g, idx) => (
+                          <tr key={idx}><td>{g.group_key}</td><td>{g.row_count}</td><td>{String(g.value)}</td></tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                {aiResult.rows?.length > 0 && (
+                  <div className="scroll" style={{ marginTop: 10 }}>
+                    <table>
+                      <thead><tr>{aiResult.columns.map((col) => <th key={col}>{col}</th>)}</tr></thead>
+                      <tbody>
+                        {aiResult.rows.map((r, ri) => (
+                          <tr key={ri}>{aiResult.columns.map((col) => <td key={col}>{String(r[col] ?? '')}</td>)}</tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+            <pre className="cmdBlock" style={{ marginTop: 14 }}>{`# CLI / AI Agent 直接调用示例\nhdg ai profile ${c.slug} --workspace ${workspace.code} --json\nhdg ai query ${c.slug} --workspace ${workspace.code} --limit 20 --json`}</pre>
+          </section>
+        </div>
+      )}
+
       {tab === 'card' && (
         <section className="card pad">
           <h2>数据集说明</h2>
           <p>{c.summary || '请补充简介及用途'}</p>
           <dl>
-            <div><dt>标识</dt><dd><code>{c.slug}</code></dd></div>
+            <div><dt>唯一标识</dt><dd><code>{c.slug}</code></dd></div>
+            <div><dt>数据集形态</dt><dd>{datasetKindLabels[c.dataset_kind || 'RAW'] || c.dataset_kind || '原始数据'}{c.master_domain ? ` · ${c.master_domain} (${c.entity_key_field})` : ''}</dd></div>
+            <div><dt>数据分类</dt><dd>{c.category || '未分类'}</dd></div>
             <div><dt>主要模态</dt><dd>{c.modality}</dd></div>
-            <div><dt>任务</dt><dd>{c.task || '待填写'}</dd></div>
+            <div><dt>研究任务</dt><dd>{c.task || '待填写'}</dd></div>
             <div><dt>来源</dt><dd>{c.source || '待填写'}</dd></div>
             <div><dt>授权条件</dt><dd>{c.license || '待填写'}</dd></div>
-            <div><dt>标签</dt><dd>{c.tags || '—'}</dd></div>
+            <div><dt>标签</dt><dd>{c.tags ? c.tags.split(/[,，]/).map((t) => t.trim()).filter(Boolean).map((t) => <span key={t} className="tagBadge">{t}</span>) : '—'}</dd></div>
             <div><dt>清单摘要</dt><dd className="mono">{c.manifest_digest || '—'}</dd></div>
             <div><dt>规范摘要</dt><dd className="mono">{c.spec_digest || '历史未绑定'}</dd></div>
           </dl>
