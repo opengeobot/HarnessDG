@@ -21,6 +21,7 @@ import {
 import {
   AiQueryResponse,
   api,
+  apiRangeBytes,
   Asset,
   Card,
   date,
@@ -69,34 +70,38 @@ function PreviewModal({
         setTable(undefined)
         const res = await api<{ total: number; rows: Record<string, unknown>[] }>(`${basePath}/rows?page=${page}`)
         if (active) setTable(res)
-      } else if (file.kind !== 'binary') {
+      } else if (file.kind === 'text') {
+        // True HTTP Range request: fetch only first 64 KiB instead of buffering entire file as a Blob
+        const range = await apiRangeBytes(`${basePath}/content`, 0, 65535)
+        if (!active) return
+        const bytes = range.bytes
+        let end = bytes.length
+        if (range.total > bytes.length && end > 0) {
+          let i = end - 1
+          while (i >= 0 && (bytes[i] & 0xc0) === 0x80) i--
+          if (i >= 0) {
+            const b = bytes[i]
+            const need = (b & 0xe0) === 0xc0 ? 2 : (b & 0xf0) === 0xe0 ? 3 : (b & 0xf8) === 0xf0 ? 4 : 1
+            if (end - i < need) end = i
+          }
+        }
+        let decoded = ''
+        try {
+          decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, end))
+        } catch {
+          decoded = new TextDecoder('gb18030').decode(bytes.subarray(0, end))
+        }
+        if (active) setMedia(decoded.replace(/^\uFEFF/, ''))
+      } else if (file.kind === 'audio' || file.kind === 'video') {
+        // Stream via native browser Range 206 requests instead of downloading entire file into JS RAM
+        if (active) setMedia(`/api/v2${basePath}/content`)
+      } else if (file.kind === 'image') {
         const blob = await api<Blob>(`${basePath}/content`, 'GET', undefined, { raw: true })
         if (!active) return
-        if (file.kind === 'text') {
-          const bytes = new Uint8Array(await blob.slice(0, 65536).arrayBuffer())
-          let end = bytes.length
-          if (blob.size > 65536 && end > 0) {
-            let i = end - 1
-            while (i >= 0 && (bytes[i] & 0xc0) === 0x80) i--
-            if (i >= 0) {
-              const b = bytes[i]
-              const need = (b & 0xe0) === 0xc0 ? 2 : (b & 0xf0) === 0xe0 ? 3 : (b & 0xf8) === 0xf0 ? 4 : 1
-              if (end - i < need) end = i
-            }
-          }
-          let decoded = ''
-          try {
-            decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, end))
-          } catch {
-            decoded = new TextDecoder('gb18030').decode(bytes.subarray(0, end))
-          }
-          if (active) setMedia(decoded.replace(/^\uFEFF/, ''))
-        } else {
-          const ext = file.path.split('.').pop()?.toLowerCase() || ''
-          const mime = file.kind + '/' + (ext === 'jpg' ? 'jpeg' : ext === 'mp3' ? 'mpeg' : ext)
-          url = URL.createObjectURL(blob.slice(0, blob.size, mime))
-          setMedia(url)
-        }
+        const ext = file.path.split('.').pop()?.toLowerCase() || ''
+        const mime = 'image/' + (ext === 'jpg' ? 'jpeg' : ext)
+        url = URL.createObjectURL(blob.slice(0, blob.size, mime))
+        setMedia(url)
       }
     }
     load().catch((e) => active && setError(e.message))

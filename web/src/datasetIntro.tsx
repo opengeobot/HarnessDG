@@ -493,10 +493,10 @@ hdg ai profile ${card.slug || '<slug>'} --workspace ${workspaceCode} --json
 \`\`\`
 
 \`\`\`python
-from harnessdg_sdk import HarnessDGClient
+from harnessdg_sdk import Client
 
-client = HarnessDGClient(base_url="http://127.0.0.1:52023")
-profile = client.ai_profile(workspace_id=${card.dataset_id ? '/* wid */' : '1'}, dataset_id=${card.dataset_id || 1})
+client = Client.from_profile(workspace="${workspaceCode}")
+profile = client.ai_profile(${card.dataset_id || 1})
 print(profile["manifest_summary"])
 \`\`\`
 
@@ -666,18 +666,16 @@ export function DatasetIntroView({
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:52023'
   const snippets: Record<'python' | 'cli' | 'api', string> = {
-    python: `from harnessdg_sdk import HarnessDGClient
+    python: `from harnessdg_sdk import Client
 
-client = HarnessDGClient(base_url="${origin}")
+client = Client.from_profile(workspace="${workspace.code}")
 # 1. 获取数据集画像与列统计
-profile = client.ai_profile(workspace_id=${workspace.id}, dataset_id=${card.dataset_id})
+profile = client.ai_profile(${card.dataset_id})
 print(profile["manifest_summary"], profile["data_profile"][:5])
 
 # 2. AI 友好结构化查询
 rows = client.ai_query(
-    workspace_id=${workspace.id},
-    dataset_id=${card.dataset_id},
-    revision_id=${card.id},
+    ${card.dataset_id},
     limit=20,
 )
 print(rows["total_matched"], rows["rows"][:3])`,

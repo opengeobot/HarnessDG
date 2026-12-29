@@ -715,3 +715,64 @@ export async function api<T = unknown>(
   const text = await res.text()
   return (text ? JSON.parse(text) : undefined) as T
 }
+
+export async function apiV3<T>(
+  path: string,
+  method = 'GET',
+  body?: unknown,
+  opts?: { headers?: Record<string, string> },
+): Promise<T> {
+  const headers = new Headers(opts?.headers)
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase())) {
+    const csrf = getCsrfToken()
+    if (csrf) headers.set('X-CSRF-Token', csrf)
+  }
+  if (body !== undefined && !(body instanceof FormData)) {
+    headers.set('Content-Type', 'application/json')
+  }
+  const res = await fetch('/api/v3' + path, {
+    method,
+    headers,
+    credentials: 'include',
+    body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
+  })
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => null)) as Record<string, unknown> | null
+    throw new HttpError(
+      res.status,
+      String(payload?.code || 'HTTP_ERROR'),
+      String(payload?.message || '请求失败（' + res.status + '）'),
+      String(payload?.request_id || ''),
+      payload || {},
+    )
+  }
+  const text = await res.text()
+  return (text ? JSON.parse(text) : undefined) as T
+}
+
+export async function apiRangeBytes(
+  path: string,
+  start: number,
+  end: number,
+): Promise<{ bytes: Uint8Array; total: number; status: number }> {
+  const res = await fetch('/api/v2' + path, {
+    method: 'GET',
+    headers: { Range: `bytes=${start}-${end}` },
+    credentials: 'include',
+  })
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => null)) as Record<string, unknown> | null
+    throw new HttpError(
+      res.status,
+      String(payload?.code || 'HTTP_ERROR'),
+      String(payload?.message || '请求失败（' + res.status + '）'),
+      String(payload?.request_id || ''),
+      payload || {},
+    )
+  }
+  const cr = res.headers.get('Content-Range') || ''
+  const m = cr.match(/bytes\s+\d+-\d+\/(\d+)/)
+  const buf = new Uint8Array(await res.arrayBuffer())
+  const total = m ? Number(m[1]) : buf.byteLength
+  return { bytes: buf, total, status: res.status }
+}

@@ -15,7 +15,7 @@ export function SdkHelpPage({ workspace }: { workspace?: Workspace }) {
 
       <section className="card pad">
         <h2>1. 安装与环境自检</h2>
-        <pre className="cmdBlock">{`python -m pip install ./harnessdg_sdk-2.1.0-py3-none-any.whl\nhdg doctor`}</pre>
+        <pre className="cmdBlock">{`python -m pip install ./harnessdg_sdk-2.3.0-py3-none-any.whl\nhdg doctor`}</pre>
 
         <h2 style={{ marginTop: 22 }}>2. 浏览器 PKCE 授权登录（无需手动复制密钥）</h2>
         <pre className="cmdBlock">{`hdg login --server ${origin} --workspace ${wsCode}\nhdg whoami\nhdg datasets list`}</pre>
