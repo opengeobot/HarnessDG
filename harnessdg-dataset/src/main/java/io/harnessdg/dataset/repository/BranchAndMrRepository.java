@@ -134,6 +134,7 @@ public class BranchAndMrRepository {
                                      int nextNum, String title, String summary, String manifestDigest,
                                      String specSnapshotJson, String specDigest, String commitDigest,
                                      Long publishedBy) {
+        long metaSrcRevId = primaryParentRid != null ? primaryParentRid : sourceRevId;
         long newRid = db.queryForObject("""
                 INSERT INTO revision(
                     dataset_id, branch_id, number, state, generation, parent_revision_id,
@@ -150,7 +151,7 @@ public class BranchAndMrRepository {
                 """, Long.class, did, targetBranchId, nextNum, primaryParentRid,
                 title, specSnapshotJson == null || specSnapshotJson.isBlank() ? "{}" : specSnapshotJson,
                 specDigest == null ? "" : specDigest, manifestDigest, commitDigest,
-                summary == null ? "" : summary, publishedBy, publishedBy, sourceRevId);
+                summary == null ? "" : summary, publishedBy, publishedBy, metaSrcRevId);
         int ord = 1;
         if (primaryParentRid != null && primaryParentRid != newRid) {
             db.update("INSERT INTO revision_parent(revision_id, parent_revision_id, ordinal) VALUES (?,?,?) ON CONFLICT DO NOTHING",

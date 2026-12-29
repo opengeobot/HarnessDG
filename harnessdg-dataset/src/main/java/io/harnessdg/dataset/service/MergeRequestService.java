@@ -474,13 +474,14 @@ public class MergeRequestService {
             }
 
             var srcRev = repo.findRevision(did, srcRevId);
+            var metaRev = tgtBaseRevId != null ? repo.findRevision(did, tgtBaseRevId) : srcRev;
             int nextNum = repo.maxRevisionNumber(did) + 1;
             String title = Objects.toString(mr.get("title"), "合并 v" + srcRev.get("number"));
             long newRevId = repo.createMergedRevision(
                     did, tgtBranchId, tgtBaseRevId, srcRevId, nextNum, title,
                     "MR #" + mrId + " 合入", "",
-                    Objects.toString(srcRev.get("spec_snapshot"), "{}"),
-                    safe(srcRev.get("spec_digest")), "",
+                    Objects.toString(metaRev.get("spec_snapshot"), "{}"),
+                    safe(metaRev.get("spec_digest")), "",
                     actor.userId());
 
             for (var item : candidateRaw) {
@@ -499,7 +500,7 @@ public class MergeRequestService {
             qualityGate.evaluateAndFreezeForPublish(actor, wid, did, newRevId);
             String manifestDigest = transfers.computeRevisionManifestDigest(newRevId);
             String commitDigest = DatasetService.computeCommitDigest(did, nextNum, tgtBaseRevId, manifestDigest,
-                    safe(srcRev.get("spec_digest")), title);
+                    safe(metaRev.get("spec_digest")), title);
             repo.publishRevisionDirect(newRevId, manifestDigest, commitDigest, actor.userId());
 
             int moved = repo.updateBranchHeadCas(tgtBranchId, tgtBaseRevId, newRevId);
