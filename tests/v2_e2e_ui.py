@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HarnessDG V2.0 live headed Playwright E2E test suite.
+"""HarnessDG V2.1 live headed Playwright comprehensive click-through E2E suite.
 
 Targets http://127.0.0.1:52023 (or DG_E2E_URL).
 Reads DG_BOOTSTRAP_ADMIN_USER / DG_BOOTSTRAP_ADMIN_PASSWORD from env.
@@ -8,11 +8,12 @@ NEVER captures screenshots while a one-time invite/reset link modal is open.
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import secrets
 import shutil
 import tempfile
-import urllib.error
 import urllib.request
 from pathlib import Path
 from playwright.sync_api import sync_playwright, Page, BrowserContext
@@ -83,7 +84,7 @@ def switch_workspace(page: Page, ws_name: str) -> None:
 
 
 def shot(page: Page, name: str) -> None:
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(350)
     page.screenshot(path=str(SHOT_DIR / name), full_page=True)
 
 
@@ -102,7 +103,6 @@ def main() -> None:
     errors: list[str] = []
 
     try:
-        # Clean old shots
         for f in SHOT_DIR.glob("*.png"):
             f.unlink()
 
@@ -110,16 +110,32 @@ def main() -> None:
             headless = os.environ.get("DG_HEADLESS", "0") == "1"
             browser = p.chromium.launch(headless=headless)
 
-            # ==================== 1. Login page & Mobile login ====================
-            ctx: BrowserContext = browser.new_context(viewport={"width": 1440, "height": 900})
+            ctx: BrowserContext = browser.new_context(
+                viewport={"width": 1440, "height": 900},
+                permissions=["clipboard-read", "clipboard-write"],
+            )
             page = ctx.new_page()
-            page.set_default_timeout(12000)
+            page.set_default_timeout(15000)
             watch_errors(page, errors)
+
+            # ==================== 1. Login page ====================
             page.goto(BASE, wait_until="networkidle")
             assert_no_overflow(page, "login-1440")
+
+            # Password eye toggle
+            pw_box = page.get_by_placeholder("请输入密码")
+            pw_box.fill("temp_check_123")
+            assert pw_box.get_attribute("type") == "password"
+            toggle = page.locator("button.pwdToggle")
+            if toggle.count() > 0:
+                toggle.first.click()
+                assert pw_box.get_attribute("type") == "text"
+                toggle.first.click()
+                assert pw_box.get_attribute("type") == "password"
+
             # Wrong creds unified error
             page.get_by_placeholder("请输入用户名").fill("nonexistent_user")
-            page.get_by_placeholder("请输入密码").fill("wrong_pass_123")
+            pw_box.fill("wrong_pass_123")
             page.get_by_role("button", name="登录").click()
             page.wait_for_selector("text=账号或密码不正确", timeout=10000)
             shot(page, "01_login.png")
@@ -128,16 +144,87 @@ def main() -> None:
             page.locator("button.textLink", has_text="忘记密码").click()
             page.wait_for_selector("dialog[open]", timeout=5000)
             page.locator("dialog[open]").get_by_role("button").last.click()
+            page.wait_for_selector("dialog[open]", state="hidden", timeout=5000)
 
-            # Admin login — verify ALL 9 tabs are visible for Platform Super Admin
+            # Super Admin login — verify ALL 9 tabs are visible
             page.get_by_placeholder("请输入用户名").fill(ADMIN_USER)
             page.get_by_placeholder("请输入密码").fill(ADMIN_PW)
             page.get_by_role("button", name="登录").click()
             page.wait_for_selector("header.topBar", timeout=15000)
             for tab_name in ["数据集目录", "AI 治理", "我的传输", "待审核", "数据字典", "归档库", "审计日志", "系统管理", "客户端与帮助"]:
-                assert page.locator("nav.subNav").get_by_role("button", name=tab_name).count() >= 1, f"Super admin missing tab: {tab_name}"
+                assert page.locator("nav.subNav").get_by_role("button", name=tab_name).count() >= 1, (
+                    f"Super admin missing tab: {tab_name}"
+                )
 
-            # ==================== 2. Admin tab: create workspace + 3 users ====================
+            # ==================== 2. Existing Published Dataset (乡村道路场景标注) — ModelScope Intro ====================
+            page.wait_for_selector("h1:has-text('数据集目录')", timeout=10000)
+            switch_workspace(page, "默认工作区")
+            page.wait_for_selector("text=乡村道路场景标注", timeout=10000)
+            page.locator("text=乡村道路场景标注").first.click()
+            page.wait_for_selector("h1:has-text('乡村道路场景标注')", timeout=10000)
+            page.wait_for_selector("#intro-structure", timeout=10000)
+
+            # Default active tab MUST be 数据集介绍
+            assert page.locator("nav.tabs button.active", has_text="数据集介绍").count() == 1, (
+                "Default tab on Dataset Detail Page must be 数据集介绍"
+            )
+            # Auto-generated structured overview sections
+            for expected_text in ["自动结构化介绍", "一、数据集概述", "数据规模与目录结构", "快速使用与代码接入", "数据来源、授权与引用", "@dataset{"]:
+                assert page.locator(f"text={expected_text}").count() >= 1, (
+                    f"Missing expected intro section on 乡村道路场景标注: {expected_text}"
+                )
+            # Header tag strip pills visible
+            tag_strip = page.locator(".headerTagStrip").inner_text()
+            for pill in ["多模态", "地物识别", "仅供内部演示"]:
+                assert pill in tag_strip, f"Missing header pill {pill!r} in {tag_strip!r}"
+            # Copy slug button
+            page.locator(".pageHead").get_by_role("button", name="复制标识").click()
+            page.wait_for_timeout(150)
+
+            # Usage snippet tabs & copy buttons
+            usage_sec = page.locator("#intro-usage")
+            usage_sec.get_by_role("button", name="CLI (hdg)").click()
+            assert "hdg pull" in usage_sec.locator("pre.cmdBlock").inner_text()
+            usage_sec.get_by_role("button", name="AI 探索 API").click()
+            assert "/ai/datasets/" in usage_sec.locator("pre.cmdBlock").inner_text()
+            usage_sec.get_by_role("button", name="复制代码").click()
+            usage_sec.get_by_role("button", name="Python SDK").click()
+            assert "HarnessDGClient" in usage_sec.locator("pre.cmdBlock").inner_text()
+
+            # Citation BibTeX copy
+            page.locator("#intro-citation").get_by_role("button", name="复制 BibTeX").click()
+
+            # Right sidebar TOC jump link click
+            page.locator(".tocCard button.tocLink", has_text="数据规模与目录结构").click()
+            page.wait_for_timeout(200)
+            # Scroll back to top before full-page screenshot
+            page.evaluate("window.scrollTo(0, 0)")
+            assert_no_overflow(page, "existing-dataset-intro-1440")
+            shot(page, "07a_existing_dataset_intro.png")
+
+            # SDK command modal open/close
+            page.locator(".pageHead").get_by_role("button", name="SDK 命令").click()
+            page.wait_for_selector("dialog[open]:has-text('CLI / SDK 命令')", timeout=5000)
+            page.locator("dialog[open] button.primary", has_text="关闭").click()
+            page.wait_for_selector("dialog[open]", state="hidden", timeout=5000)
+
+            # Mobile 390x844 on 乡村道路场景标注 数据集介绍
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.wait_for_timeout(250)
+            assert_no_overflow(page, "existing-dataset-intro-390")
+            shot(page, "14b_mobile_dataset_intro.png")
+            page.set_viewport_size({"width": 1440, "height": 900})
+            page.wait_for_timeout(200)
+
+            # Click "浏览数据文件" in right sidebar -> verify switches to 数据文件与预览 and preview works
+            page.locator(".sideActionStack").get_by_role("button", name="浏览数据文件").click()
+            assert page.locator("nav.tabs button.active", has_text="数据文件与预览").count() == 1
+            page.locator("button.textLink.inline", has_text="train.csv").first.click()
+            page.wait_for_selector("dialog[open] table", timeout=10000)
+            page.locator("dialog[open] button.icon[aria-label='关闭']").click()
+            page.wait_for_selector("dialog[open]", state="hidden", timeout=5000)
+
+            # ==================== 3. Admin tab: create workspace + 3 users ====================
             page.locator("nav.subNav").get_by_role("button", name="系统管理").click()
             page.wait_for_selector("h1:has-text('系统管理')", timeout=10000)
             assert_no_overflow(page, "admin-1440")
@@ -151,28 +238,39 @@ def main() -> None:
             page.wait_for_selector("dialog[open]", state="hidden", timeout=10000)
             switch_workspace(page, ws_name)
 
-            # Verify super admin can create dataset (with auto-slug + dict dropdowns!), upload CSV, submit AND self-publish right in the UI!
+            # ==================== 4. Super admin full-permission lifecycle ====================
             page.locator("nav.subNav").get_by_role("button", name="数据集目录").click()
             page.wait_for_selector("h1:has-text('数据集目录')", timeout=10000)
             page.get_by_role("button", name="新建数据集").click()
             d_sa = page.locator("dialog[open]")
             d_sa.get_by_placeholder("例如 城市地表调查").fill("超管全权限验证")
-            # Wait for auto-generated slug
             page.wait_for_timeout(400)
             slug_inp = d_sa.locator(".slugRow input").first
             slug_v1 = slug_inp.input_value()
             assert "/" in slug_v1, f"Expected auto-generated slug, got: {slug_v1!r}"
-            d_sa.get_by_role("button", name="重新生成").click()
+            d_sa.get_by_role("button", name="重新生成", exact=True).click()
             page.wait_for_timeout(400)
             slug_v2 = slug_inp.input_value()
             assert "/" in slug_v2 and slug_v2 != slug_v1, f"Expected regenerated unique slug, got: {slug_v2!r}"
+            # Test custom/lock toggle
+            d_sa.get_by_role("button", name="自定义", exact=True).click()
+            assert slug_inp.get_attribute("readonly") is None
+            d_sa.get_by_role("button", name="锁定", exact=True).click()
+            assert slug_inp.get_attribute("readonly") is not None
             tas_sa = d_sa.locator("textarea")
             if tas_sa.count() > 0:
                 tas_sa.nth(0).fill("验证平台超级管理员拥有全量业务操作权限")
-            if tas_sa.count() > 1:
-                tas_sa.nth(1).fill("# 超管验证数据集\n- 自动生成标识\n- 字典下拉选项")
+            # Insert standard ModelScope template inside create modal
+            d_sa.get_by_role("button", name="插入标准介绍模板").click()
+            assert "## 一、数据集概述" in tas_sa.nth(1).input_value()
             d_sa.get_by_role("button", name="创建草稿").click()
             page.wait_for_selector("h1:has-text('超管全权限验证')", timeout=10000)
+            # Default lands on 数据集介绍 with rich Markdown
+            assert page.locator("nav.tabs button.active", has_text="数据集介绍").count() == 1
+            page.wait_for_selector("h2:has-text('一、数据集概述')", timeout=10000)
+
+            # Switch to 数据文件与预览 to upload CSV
+            page.locator("nav.tabs").get_by_role("button", name="数据文件与预览").click()
             sa_csv = tmp / "sa_check.csv"
             sa_csv.write_text("id,label\n1,WATER\n2,ROAD\n", encoding="utf-8")
             page.get_by_role("button", name="上传文件").click()
@@ -181,13 +279,18 @@ def main() -> None:
             d_up.get_by_role("button", name="上传并检查").click()
             page.wait_for_selector("dialog[open]", state="hidden", timeout=15000)
             page.wait_for_selector("text=sa_check.csv", timeout=10000)
+
+            # Back to 数据集介绍 to verify profile & sample rows render
+            page.locator("nav.tabs").get_by_role("button", name="数据集介绍").click()
+            page.wait_for_selector("#intro-preview", timeout=10000)
+
             page.get_by_role("button", name="提交审核").click()
             page.wait_for_selector("button:has-text('审核发布')", timeout=10000)
-            page.once("dialog", lambda dlg: dlg.accept())
+            page.once("dialog", lambda d: d.accept())
             page.get_by_role("button", name="审核发布").click()
             page.wait_for_selector("text=已发布", timeout=10000)
-            page.locator("nav.subNav").get_by_role("button", name="审计日志").click()
-            page.wait_for_selector("h1:has-text('审计日志')", timeout=10000)
+
+            # Back to admin to create users
             page.locator("nav.subNav").get_by_role("button", name="系统管理").click()
             page.wait_for_selector("h1:has-text('系统管理')", timeout=10000)
 
@@ -196,21 +299,17 @@ def main() -> None:
                 d = page.locator("dialog[open]")
                 d.get_by_placeholder("linchen").fill(uname)
                 d.get_by_placeholder("林辰").fill(dname)
-                # Pick workspace if select exists
                 ws_sel = d.locator("select")
                 if ws_sel.count() > 0:
                     ws_sel.first.select_option(label=f"{ws_name} ({ws_code})")
-                # Uncheck any defaults, then check target role
                 for i in range(d.locator('input[type="checkbox"]').count()):
                     cb = d.locator('input[type="checkbox"]').nth(i)
                     if cb.is_checked():
                         cb.uncheck()
                 d.get_by_label(role_label).check()
                 d.get_by_role("button", name="创建并生成邀请链接").click()
-                # Wait for one-time link modal — extract link silently, do NOT print or screenshot!
                 page.wait_for_selector("dialog[open] code, dialog[open] input[readonly], dialog[open] pre", timeout=10000)
                 link_text = page.locator("dialog[open]").inner_text()
-                import re
                 m = re.search(r"/\?activate=([A-Za-z0-9_-]+)", link_text)
                 assert m, "Could not find one-time activation link in dialog"
                 tok = m.group(1)
@@ -221,6 +320,15 @@ def main() -> None:
             tok_dict = create_and_capture_invite(dict_user, f"字典管理员_{sfx}", "字典管理员")
             tok_ed = create_and_capture_invite(ed_user, f"数据编辑_{sfx}", "数据编辑")
             tok_rev = create_and_capture_invite(rev_user, f"独立审核员_{sfx}", "审核员")
+
+            # Open & cancel 分配角色 modal on a user row
+            assign_btn = page.get_by_role("button", name="分配角色")
+            if assign_btn.count() > 0:
+                assign_btn.first.click()
+                page.wait_for_selector("dialog[open]", timeout=5000)
+                page.locator("dialog[open]").get_by_role("button", name="取消").click()
+                page.wait_for_selector("dialog[open]", state="hidden", timeout=5000)
+
             shot(page, "02_admin.png")
 
             # Activate dict_admin via UI in a separate context (screenshot BEFORE typing password)
@@ -234,15 +342,15 @@ def main() -> None:
             pw_inputs.nth(0).fill(dict_pw)
             if pw_inputs.count() > 1:
                 pw_inputs.nth(1).fill(dict_pw)
-            act_page.locator('button.primary').click()
+            act_page.locator("button.primary").click()
             act_page.wait_for_selector("text=密码已设置成功", timeout=10000)
             act_ctx.close()
 
-            # Activate editor & reviewer via API (same single-use endpoint, no secrets printed)
+            # Activate editor & reviewer via API (same single-use endpoint)
             for tok, pw in [(tok_ed, ed_pw), (tok_rev, rev_pw)]:
                 req = urllib.request.Request(
                     f"{BASE}/api/v2/auth/activate",
-                    data=f'{{"token":"{tok}","password":"{pw}"}}'.encode("utf-8"),
+                    data=json.dumps({"token": tok, "password": pw}).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
@@ -251,11 +359,14 @@ def main() -> None:
 
             logout_ui(page)
 
-            # ==================== 3. Dictionary admin: dict CSV error + import + impact + publish + field + schema ====================
+            # ==================== 5. Dictionary admin: CSV error + import + impact + history + publish + field + schema ====================
             login_ui(page, dict_user, dict_pw)
             page.locator("nav.subNav").get_by_role("button", name="数据字典").click()
             page.wait_for_selector("h1:has-text('数据字典与规范模板')", timeout=10000)
             assert_no_overflow(page, "dict-1440")
+            # Built-in dictionaries visible
+            for builtin_code in ["ds_category", "ds_modality", "ds_tag"]:
+                assert page.locator(f"text={builtin_code}").count() >= 1, f"Missing built-in dict {builtin_code}"
 
             page.get_by_role("button", name="新建字典").click()
             d = page.locator("dialog[open]")
@@ -285,7 +396,6 @@ def main() -> None:
             d.get_by_role("button", name="上传并校验导入").click()
             page.wait_for_selector("dialog[open] .error, dialog[open] .alert", timeout=10000)
 
-            # Now valid CSV
             d.locator('input[type="file"]').set_input_files(str(good_csv))
             d.get_by_role("button", name="上传并校验导入").click()
             page.wait_for_selector("dialog[open]", state="hidden", timeout=10000)
@@ -293,8 +403,14 @@ def main() -> None:
 
             # Impact tab
             page.get_by_role("button", name="引用与影响").click()
-            page.wait_for_timeout(400)
+            page.wait_for_timeout(350)
             shot(page, "05_dict_detail_impact.png")
+
+            # Version history tab
+            hist_tab = page.get_by_role("button", name="版本历史")
+            if hist_tab.count() > 0:
+                hist_tab.click()
+                page.wait_for_timeout(250)
 
             # Publish dictionary
             page.get_by_role("button", name="发布前检查").click()
@@ -303,7 +419,6 @@ def main() -> None:
             d.get_by_role("button", name="确认发布").click()
             page.wait_for_selector("dialog[open]", state="hidden", timeout=10000)
 
-            # Back to list & capture dictionary overview
             page.get_by_role("button", name="返回字典列表").click()
             page.wait_for_selector("text=land_cover", timeout=10000)
             shot(page, "04_dictionary.png")
@@ -341,7 +456,7 @@ def main() -> None:
 
             logout_ui(page)
 
-            # ==================== 4. Editor: catalog, create DS, upload CSV + preview, edit card, diff, submit ====================
+            # ==================== 6. Editor: Rich ModelScope Introduction + all detail tabs + governance ====================
             login_ui(page, ed_user, ed_pw)
             page.wait_for_selector("h1:has-text('数据集目录')", timeout=10000)
             assert_no_overflow(page, "catalog-1440")
@@ -351,23 +466,41 @@ def main() -> None:
             d.get_by_placeholder("例如 城市地表调查").fill("地表覆盖E2E样本")
             page.wait_for_timeout(400)
             assert "/" in d.locator(".slugRow input").first.input_value(), "Expected auto-generated slug"
-            # Pick dictionary tag chip + add custom tag
             chip = d.locator("button.tagChip", has_text="高质量基准")
             if chip.count() > 0:
                 chip.first.click()
             d.get_by_placeholder("输入自定义标签后点击添加").fill("AI4S")
             d.get_by_role("button", name="添加标签", exact=True).click()
-            # Fill summary & Markdown README
             tas = d.locator("textarea")
             if tas.count() > 0:
-                tas.nth(0).fill("用于端到端验收的合成地表覆盖数据")
+                tas.nth(0).fill("用于端到端验收的合成地表覆盖数据集，支持 AI 探索查询与多源治理。")
             if tas.count() > 1:
-                tas.nth(1).fill("# 地表覆盖样本说明\n\n## 字段表\n| 字段 | 含义 |\n|---|---|\n| sample_id | 样本唯一编号 |\n| class_code | 分类编码 |\n")
+                rich_md = (
+                    "# 地表覆盖样本说明\n\n"
+                    "> 面向 AI for Science 科学智能研究的高质量合成地表覆盖基准。\n\n"
+                    "## 一、数据背景\n\n"
+                    "本数据集包含水体、林地、道路三类典型地物标注，适用于 **语义分割** 与 `AI 探索`。\n\n"
+                    "### 核心指标\n"
+                    "- 覆盖 3 类典型地物\n"
+                    "- 附带 `sample_id` 与置信度评分 `score`\n\n"
+                    "## 二、字段表\n\n"
+                    "| 字段 | 含义 | 类型 |\n"
+                    "|---|---|---|\n"
+                    "| `sample_id` | 样本唯一编号 | string |\n"
+                    "| `class_code` | 地物分类编码 | enum |\n"
+                    "| `score` | 置信度评分 | float |\n\n"
+                    "## 三、快速示例\n\n"
+                    "```python\n"
+                    "print('Hello HarnessDG AI4S')\n"
+                    "```\n"
+                )
+                tas.nth(1).fill(rich_md)
             shot(page, "15_create_modal_v21.png")
             d.get_by_role("button", name="创建草稿").click()
             page.wait_for_selector("h1:has-text('地表覆盖E2E样本')", timeout=10000)
 
-            # Upload 25-row CSV -> verify preview modal
+            # Switch to 数据文件与预览 & upload 25-row CSV
+            page.locator("nav.tabs").get_by_role("button", name="数据文件与预览").click()
             rows_csv = tmp / "train.csv"
             lines = ["sample_id,class_code,score"]
             for i in range(1, 26):
@@ -383,40 +516,88 @@ def main() -> None:
             page.wait_for_selector("text=train.csv", timeout=10000)
             shot(page, "07_dataset_detail.png")
 
-            # README Markdown tab & inline edit
-            page.get_by_role("button", name="说明文档").click()
+            # Preview modal: 20 rows page 1 -> page 2 -> back to page 1
+            page.locator("button.textLink.inline", has_text="train.csv").click()
+            page.wait_for_selector("dialog[open] table", timeout=10000)
+            assert page.locator("dialog[open] tbody tr").count() == 20, "Page 1 must display 20 rows"
+            shot(page, "08_preview_modal.png")
+            page.locator("dialog[open]").get_by_role("button", name="下一页").click()
+            page.wait_for_selector("dialog[open]:has-text('第 2 / 2 页')", timeout=10000)
+            page.wait_for_function("() => document.querySelectorAll('dialog[open] tbody tr').length === 5", timeout=10000)
+            page.locator("dialog[open]").get_by_role("button", name="上一页").click()
+            page.wait_for_selector("dialog[open]:has-text('第 1 / 2 页')", timeout=10000)
+            page.wait_for_function("() => document.querySelectorAll('dialog[open] tbody tr').length === 20", timeout=10000)
+            page.locator("dialog[open] button.icon[aria-label='关闭']").click()
+            page.wait_for_selector("dialog[open]", state="hidden", timeout=5000)
+
+            # 数据集介绍 tab: verify rich Markdown + column profile + 5-row sample preview + TOC + inline split editor
+            page.locator("nav.tabs").get_by_role("button", name="数据集介绍").click()
             page.wait_for_selector("h1:has-text('地表覆盖样本说明')", timeout=10000)
+            page.wait_for_selector("#intro-preview", timeout=10000)
+            assert page.locator("#intro-preview table.preview tbody tr").count() == 5, "Sample preview should show 5 rows"
+            assert page.locator(".tocCard button.tocLink", has_text="一、数据背景").count() >= 1
+            assert page.locator(".mdCodeWrap").count() >= 1
+            assert page.locator(".mdQuote").count() >= 1
+
+            # Edit README: test 实时预览 + 分屏对照 + save
             page.get_by_role("button", name="编辑说明文档").click()
+            page.get_by_role("button", name="实时预览").click()
+            page.wait_for_selector(".mdPreviewPane h1:has-text('地表覆盖样本说明')", timeout=5000)
+            page.get_by_role("button", name="分屏对照").click()
             doc_ta = page.get_by_label("数据集说明文档编辑器")
             doc_ta.fill(doc_ta.input_value() + "\n- 已通过 E2E 修订验证\n")
             page.get_by_role("button", name="保存说明文档").click()
             page.wait_for_selector("text=已通过 E2E 修订验证", timeout=10000)
-            shot(page, "16_readme_doc.png")
+            page.evaluate("window.scrollTo(0, 0)")
+            assert_no_overflow(page, "rich-dataset-intro-1440")
+            shot(page, "16_rich_dataset_intro.png")
 
-            # Lineage & AI Explorer tab
-            page.get_by_role("button", name="血缘与 AI 探索").click()
+            # 血缘与 AI 探索 tab: run filtered + grouped query
+            page.locator("nav.tabs").get_by_role("button", name="血缘与 AI 探索").click()
+            page.get_by_placeholder("字段名（如 class_code）").fill("class_code")
+            page.get_by_placeholder("比较值").fill("WATER")
+            page.get_by_placeholder("分组字段（可选）").fill("class_code")
             page.get_by_role("button", name="执行 AI 探索查询").click()
             page.wait_for_selector("text=命中", timeout=10000)
+            assert page.locator("text=WATER").count() >= 1
             shot(page, "17_ai_explore_lineage.png")
 
-            # Preview modal (20 rows)
-            page.get_by_role("button", name="文件与预览").click()
-            page.locator("button.textLink.inline", has_text="train.csv").click()
-            page.wait_for_selector("dialog[open] table", timeout=10000)
-            shot(page, "08_preview_modal.png")
-            page.locator("dialog[open]").get_by_role("button", name="关闭").click()
-            page.wait_for_selector("dialog[open]", state="hidden", timeout=5000)
-
-            # Diff tab
-            page.get_by_role("button", name="版本对比").click()
-            page.wait_for_timeout(400)
+            # 版本对比 / 质量与字典 / 操作记录 tabs
+            page.locator("nav.tabs").get_by_role("button", name="版本对比").click()
+            page.wait_for_selector("text=新增文件", timeout=10000)
             shot(page, "09_diff_tab.png")
+
+            page.locator("nav.tabs").get_by_role("button", name="质量与字典").click()
+            page.wait_for_selector("text=发布门槛与质量检查", timeout=10000)
+
+            page.locator("nav.tabs").get_by_role("button", name="操作记录").click()
+            page.wait_for_selector("table", timeout=10000)
+
+            # Edit card modal
+            page.get_by_role("button", name="编辑卡片").click()
+            d_card = page.locator("dialog[open]")
+            d_card.get_by_placeholder("简述本版修改内容").fill("E2E验证卡片与说明文档")
+            d_card.get_by_role("button", name="保存修改").click()
+            page.wait_for_selector("dialog[open]", state="hidden", timeout=10000)
 
             # Submit for review
             page.get_by_role("button", name="提交审核").click()
             page.wait_for_selector("text=待审核", timeout=10000)
 
-            # AI Governance Hub — test Mode 1 (derived dataset) & Mode 2 (subject master dataset)
+            # Catalog filters, sort & state tabs
+            page.locator("nav.subNav").get_by_role("button", name="数据集目录").click()
+            page.wait_for_selector("h1:has-text('数据集目录')", timeout=10000)
+            page.get_by_label("搜索数据集").fill("地表覆盖")
+            page.wait_for_selector("text=地表覆盖E2E样本", timeout=5000)
+            page.get_by_label("搜索数据集").fill("")
+            page.get_by_label("排序").select_option("rows")
+            page.get_by_label("排序").select_option("updated")
+            page.locator("nav.tabs").get_by_role("button", name="待审核").click()
+            page.wait_for_selector("text=地表覆盖E2E样本", timeout=5000)
+            page.locator("nav.tabs").get_by_role("button", name="全部").click()
+            shot(page, "06_catalog.png")
+
+            # AI Governance Hub — Mode 1 & Mode 2 + localized toast + action cell "—"
             page.locator("nav.subNav").get_by_role("button", name="AI 治理").click()
             page.wait_for_selector("h1:has-text('AI 数据治理与主数据中心')", timeout=10000)
             page.get_by_role("button", name="发起派生数据集治理").click()
@@ -427,6 +608,11 @@ def main() -> None:
             dg1.get_by_role("button", name="创建治理任务").click()
             page.wait_for_selector("dialog[open]", state="hidden", timeout=15000)
             page.wait_for_selector("text=E2E多源派生汇总集", timeout=10000)
+            # Localized status toast check
+            callout_text = page.locator("p.callout").inner_text()
+            assert "已完成" in callout_text and "SUCCEEDED" not in callout_text, (
+                f"Expected localized governance toast, got: {callout_text!r}"
+            )
 
             page.get_by_role("button", name="构建主题主数据集").click()
             dg2 = page.locator("dialog[open]")
@@ -436,13 +622,17 @@ def main() -> None:
             dg2.get_by_role("button", name="创建治理任务").click()
             page.wait_for_selector("dialog[open]", state="hidden", timeout=15000)
             page.wait_for_selector("text=E2E受试者主数据集", timeout=10000)
+            # Verify completed job action cell shows "—"
+            first_action = page.locator("table tbody tr").first.locator("td").last.inner_text().strip()
+            assert first_action == "—", f"Expected '—' for completed governance job action, got: {first_action!r}"
             assert_no_overflow(page, "governance-1440")
             shot(page, "18_ai_governance.png")
 
-            # Back to catalog
-            page.locator("nav.subNav").get_by_role("button", name="数据集目录").click()
-            page.wait_for_selector("h1:has-text('数据集目录')", timeout=10000)
-            shot(page, "06_catalog.png")
+            # Click target dataset link from governance job table -> verify upstream lineage on 数据集介绍
+            target_link = page.locator("table tbody tr").first.locator("button.textLink").first
+            target_link.click()
+            page.wait_for_selector("#intro-citation", timeout=10000)
+            assert page.locator("text=上游血缘来源").count() >= 1 or page.locator(".lineageMini").count() >= 1
 
             # Transfers & 4-tier Data Lake diagram
             page.locator("nav.subNav").get_by_role("button", name="我的传输").click()
@@ -458,14 +648,13 @@ def main() -> None:
 
             logout_ui(page)
 
-            # ==================== 5. Reviewer: reject -> editor resubmit -> publish v1 -> fork/publish v2 -> withdraw v2 -> archive/restore -> audit ====================
+            # ==================== 7. Reviewer: reject -> resubmit -> publish v1 -> fork & edit intro v2 -> publish v2 -> withdraw -> Range 206 -> archive/restore -> audit ====================
             login_ui(page, rev_user, rev_pw)
             page.locator("nav.subNav").get_by_role("button", name="待审核").click()
             page.wait_for_selector("h1:has-text('待审核队列')", timeout=10000)
             page.locator("text=地表覆盖E2E样本").first.click()
             page.wait_for_selector("h1:has-text('地表覆盖E2E样本')", timeout=10000)
 
-            # Reject with reason
             page.get_by_role("button", name="退回修改").click()
             d = page.locator("dialog[open]")
             d.locator("textarea").fill("请补充样本采集时间说明")
@@ -474,7 +663,6 @@ def main() -> None:
             page.wait_for_selector("text=草稿", timeout=10000)
             logout_ui(page)
 
-            # Editor resubmits
             login_ui(page, ed_user, ed_pw)
             page.locator("text=地表覆盖E2E样本").first.click()
             page.wait_for_selector("button:has-text('提交审核')", timeout=10000)
@@ -482,7 +670,6 @@ def main() -> None:
             page.wait_for_selector("text=待审核", timeout=10000)
             logout_ui(page)
 
-            # Reviewer publishes v1 (accept native confirm)
             login_ui(page, rev_user, rev_pw)
             page.locator("nav.subNav").get_by_role("button", name="待审核").click()
             page.locator("text=地表覆盖E2E样本").first.click()
@@ -491,16 +678,25 @@ def main() -> None:
             page.wait_for_selector("text=已发布", timeout=10000)
             logout_ui(page)
 
-            # Editor forks v2 & submits
+            # Editor clicks "派生新版本并编辑说明" directly on published v1 数据集介绍!
             login_ui(page, ed_user, ed_pw)
             page.locator("text=地表覆盖E2E样本").first.click()
-            page.get_by_role("button", name="新建版本").click()
-            page.wait_for_selector("button:has-text('提交审核')", timeout=10000)
+            page.wait_for_selector("nav.tabs button.active:has-text('数据集介绍')", timeout=10000)
+            page.get_by_role("button", name="派生新版本并编辑说明").click()
+            # Should fork v2 AND automatically open Markdown editor
+            page.wait_for_selector("textarea[aria-label='数据集说明文档编辑器']", timeout=10000)
+            assert "v2 · 草稿" in page.get_by_label("选择版本").inner_text()
+            page.once("dialog", lambda dlg: dlg.accept())
+            page.get_by_role("button", name="套用 ModelScope 风格模板").click()
+            page.wait_for_timeout(200)
+            assert "## 七、引用方式 (Citation)" in page.get_by_label("数据集说明文档编辑器").input_value()
+            page.get_by_role("button", name="保存说明文档").click()
+            page.wait_for_selector("h2:has-text('七、引用方式 (Citation)')", timeout=10000)
             page.get_by_role("button", name="提交审核").click()
             page.wait_for_selector("text=待审核", timeout=10000)
             logout_ui(page)
 
-            # Reviewer publishes v2 -> withdraws v2 -> archives & restores -> inspects audit log
+            # Reviewer publishes v2 -> withdraws v2 -> verifies pointer rollback & Range 206
             login_ui(page, rev_user, rev_pw)
             page.locator("nav.subNav").get_by_role("button", name="待审核").click()
             page.locator("text=地表覆盖E2E样本").first.click()
@@ -515,16 +711,14 @@ def main() -> None:
             page.wait_for_selector("dialog[open]", state="hidden", timeout=10000)
             page.wait_for_selector("text=已撤回", timeout=10000)
 
-            # Verify Range 206 through Nginx using browser cookies!
             cookies = ctx.cookies()
             ck_header = "; ".join(f"{c['name']}={c['value']}" for c in cookies)
-            ws_id = page.evaluate("() => null")
-            # Query /api/v2/me for ws_id & find dataset v1 asset
+
             def api_get(path: str):
                 r = urllib.request.Request(BASE + path, headers={"Cookie": ck_header})
                 with urllib.request.urlopen(r, timeout=15) as resp:
                     return resp.read()
-            import json
+
             me_data = json.loads(api_get("/api/v2/me"))
             r_wid = me_data["workspaces"][0]["id"]
             ds_list = json.loads(api_get(f"/api/v2/workspaces/{r_wid}/datasets"))
@@ -542,9 +736,14 @@ def main() -> None:
                 assert rg_resp.status == 206, f"Expected Range 206 through Nginx, got {rg_resp.status}"
                 assert len(rg_resp.read()) == 32
 
-            # Archive & restore
+            # Archive -> verify in 归档库 -> open -> restore
             page.once("dialog", lambda dlg: dlg.accept())
             page.get_by_role("button", name="归档", exact=True).click()
+            page.wait_for_selector("button:has-text('恢复')", timeout=10000)
+
+            page.locator("nav.subNav").get_by_role("button", name="归档库").click()
+            page.wait_for_selector("h1:has-text('归档库')", timeout=10000)
+            page.locator("text=地表覆盖E2E样本").first.click()
             page.wait_for_selector("button:has-text('恢复')", timeout=10000)
             page.once("dialog", lambda dlg: dlg.accept())
             page.get_by_role("button", name="恢复", exact=True).click()
@@ -556,7 +755,7 @@ def main() -> None:
             assert_no_overflow(page, "audit-1440")
             shot(page, "12_review_audit.png")
 
-            # ==================== 6. Mobile 390x844 checks ====================
+            # ==================== 8. Mobile 390x844 catalog & login ====================
             page.set_viewport_size({"width": 390, "height": 844})
             page.locator("nav.subNav").get_by_role("button", name="数据集目录").click()
             page.wait_for_selector("h1:has-text('数据集目录')", timeout=10000)

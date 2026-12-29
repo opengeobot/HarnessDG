@@ -148,6 +148,28 @@ export type AiQueryResponse = {
   execution_ms: number
 }
 
+export type DatasetProfileCol = {
+  column: string
+  non_null: number
+  null_rate: number
+  distinct_count_sampled: number
+  sample_values: string[]
+}
+
+export type DatasetProfile = {
+  manifest_summary?: {
+    files: number
+    bytes: number
+    rows: number
+    missing_rows: number
+    duplicate_rows: number
+    samples: number
+    profiled_rows: number
+  }
+  data_profile: DatasetProfileCol[]
+  sample_rows: Record<string, unknown>[]
+}
+
 export const datasetKindLabels: Record<string, string> = {
   RAW: '原始数据',
   DERIVED: 'AI派生数据',

@@ -1,4 +1,4 @@
-import { FormEvent, ReactNode, useEffect, useState } from 'react'
+import { FormEvent, useEffect, useState } from 'react'
 import {
   Archive,
   ArchiveRestore,
@@ -13,6 +13,7 @@ import {
   Pencil,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Undo2,
   UploadCloud,
@@ -32,7 +33,10 @@ import {
   states,
   Workspace,
 } from './api'
+import { buildModelScopeTemplate, CopyButton, DatasetIntroView } from './datasetIntro'
 import { HistoryTable, Mark, Modal, modalityIcons, StateBadge } from './shared'
+
+let pendingEditReadmeDatasetId: number | null = null
 
 function PreviewModal({
   workspaceId,
@@ -137,7 +141,7 @@ function PreviewModal({
                 </tbody>
               </table>
             </div>
-            <footer>
+            <div className="pagerBar">
               <small>
                 第 {page} / {Math.ceil(table.total / 20)} 页 · 共 {table.total.toLocaleString()} 条
               </small>
@@ -147,7 +151,7 @@ function PreviewModal({
               <button aria-label="下一页" disabled={page * 20 >= table.total} onClick={() => setPage(page + 1)}>
                 <ChevronRight size={16} />
               </button>
-            </footer>
+            </div>
           </>
         ) : (
           <p>读取中…</p>
@@ -183,66 +187,6 @@ function PreviewModal({
       </div>
     </Modal>
   )
-}
-
-function SimpleMarkdown({ content }: { content: string }) {
-  if (!content.trim()) {
-    return <p className="muted">暂无数据集说明文档。编辑草稿后可在此维护 Markdown 文档。</p>
-  }
-  const lines = content.replace(/\r\n/g, '\n').split('\n')
-  const blocks: ReactNode[] = []
-  let i = 0
-  while (i < lines.length) {
-    const line = lines[i]
-    if (line.startsWith('```')) {
-      const codeLines: string[] = []
-      i++
-      while (i < lines.length && !lines[i].startsWith('```')) {
-        codeLines.push(lines[i])
-        i++
-      }
-      blocks.push(<pre key={`pre-${i}`}><code>{codeLines.join('\n')}</code></pre>)
-      i++
-      continue
-    }
-    if (line.startsWith('|') && i + 1 < lines.length && lines[i + 1].includes('---')) {
-      const header = line.split('|').map((s) => s.trim()).filter(Boolean)
-      i += 2
-      const rows: string[][] = []
-      while (i < lines.length && lines[i].startsWith('|')) {
-        rows.push(lines[i].split('|').map((s) => s.trim()).filter(Boolean))
-        i++
-      }
-      blocks.push(
-        <div className="scroll" key={`tbl-${i}`}>
-          <table>
-            <thead><tr>{header.map((h, idx) => <th key={idx}>{h}</th>)}</tr></thead>
-            <tbody>{rows.map((r, ri) => <tr key={ri}>{r.map((cell, ci) => <td key={ci}>{cell}</td>)}</tr>)}</tbody>
-          </table>
-        </div>,
-      )
-      continue
-    }
-    if (line.startsWith('### ')) {
-      blocks.push(<h3 key={`h3-${i}`}>{line.slice(4)}</h3>)
-    } else if (line.startsWith('## ')) {
-      blocks.push(<h2 key={`h2-${i}`}>{line.slice(3)}</h2>)
-    } else if (line.startsWith('# ')) {
-      blocks.push(<h1 key={`h1-${i}`}>{line.slice(2)}</h1>)
-    } else if (line.startsWith('- ') || line.startsWith('* ')) {
-      const items: string[] = []
-      while (i < lines.length && (lines[i].startsWith('- ') || lines[i].startsWith('* '))) {
-        items.push(lines[i].slice(2))
-        i++
-      }
-      blocks.push(<ul key={`ul-${i}`}>{items.map((it, idx) => <li key={idx}>{it}</li>)}</ul>)
-      continue
-    } else if (line.trim()) {
-      blocks.push(<p key={`p-${i}`}>{line}</p>)
-    }
-    i++
-  }
-  return <div className="mdDoc">{blocks}</div>
 }
 
 function DictSelect({
@@ -411,10 +355,11 @@ export function CardModal({
             数据集名称 *
             <input required maxLength={100} value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="例如 城市地表调查" />
           </label>
-          <label>
-            唯一标识 *（系统自动生成）
+          <div className="fieldBlock">
+            <span className="fieldLabel">唯一标识 *（系统自动生成）</span>
             <div className="slugRow">
               <input
+                aria-label="唯一标识"
                 required
                 readOnly={!card && !slugEditable}
                 disabled={!!card}
@@ -434,7 +379,7 @@ export function CardModal({
                 </>
               )}
             </div>
-          </label>
+          </div>
         </div>
         <div className="pair">
           <DictSelect
@@ -535,8 +480,8 @@ export function CardModal({
             </select>
           </label>
         )}
-        <label>
-          数据标签（点击字典标签多选，也可补充自定义标签）
+        <div className="fieldBlock">
+          <span className="fieldLabel">数据标签（点击字典标签多选，也可补充自定义标签）</span>
           <div className="tagPicker">
             <div className="tagChipRow">
               {tagOptions.map((o) => {
@@ -577,15 +522,48 @@ export function CardModal({
               </div>
             )}
           </div>
-        </label>
+        </div>
         <label>
           简介及用途
           <textarea rows={2} maxLength={2000} value={form.summary} onChange={(e) => setForm({ ...form, summary: e.target.value })} />
         </label>
-        <label>
-          数据集说明文档（Markdown，可选）
-          <textarea rows={4} maxLength={64000} value={form.readme_md} onChange={(e) => setForm({ ...form, readme_md: e.target.value })} placeholder="# 数据集说明&#10;- 采集背景&#10;- 字段解释&#10;- 推荐 AI 用法" />
-        </label>
+        <div className="fieldBlock">
+          <div className="labelRow">
+            <span className="fieldLabel">数据集说明文档（Markdown，可选）</span>
+            <button
+              type="button"
+              className="compactBtn"
+              onClick={() => {
+                const tpl = buildModelScopeTemplate(
+                  {
+                    title: form.title || '新数据集',
+                    slug: form.slug || 'auto/slug',
+                    summary: form.summary,
+                    dataset_kind: form.dataset_kind as 'RAW' | 'DERIVED' | 'MASTER_DATA',
+                    modality: form.modality,
+                    category: form.category,
+                    task: form.task,
+                    source: form.source,
+                    license: form.license,
+                    owner_name: card?.owner_name || '当前成员',
+                    number: card?.number || 1,
+                    files: card?.files || 0,
+                    bytes: card?.bytes || 0,
+                    rows: card?.rows || 0,
+                    updated_at: card?.updated_at || new Date().toISOString(),
+                    dataset_id: card?.dataset_id || 0,
+                  },
+                  String(workspaceId),
+                  'HarnessDG',
+                )
+                setForm({ ...form, readme_md: tpl })
+              }}
+            >
+              <Sparkles size={13} /> 插入标准介绍模板
+            </button>
+          </div>
+          <textarea aria-label="数据集说明文档" rows={5} maxLength={64000} value={form.readme_md} onChange={(e) => setForm({ ...form, readme_md: e.target.value })} placeholder="# 数据集说明&#10;- 采集背景&#10;- 字段解释&#10;- 推荐 AI 用法" />
+        </div>
         {error && <p className="error">{error}</p>}
         <footer>
           <button type="button" onClick={close}>
@@ -612,9 +590,14 @@ export function DatasetDetailPage({
   onReload: (datasetId: number, revId?: number) => void
 }) {
   const { card: c, files, versions, blockers, batches, lineage } = detail
-  const [tab, setTab] = useState<'files' | 'readme' | 'ai' | 'diff' | 'card' | 'quality' | 'audit'>('files')
-  const [readmeEdit, setReadmeEdit] = useState(false)
-  const [readmeDraft, setReadmeDraft] = useState(c.readme_md || '')
+  const [tab, setTab] = useState<'overview' | 'files' | 'ai' | 'diff' | 'quality' | 'audit'>('overview')
+  const [autoEditReadme] = useState(() => {
+    if (pendingEditReadmeDatasetId === c.dataset_id && c.state === 'DRAFT') {
+      pendingEditReadmeDatasetId = null
+      return true
+    }
+    return false
+  })
   const [aiSearch, setAiSearch] = useState('')
   const [aiField, setAiField] = useState('')
   const [aiOp, setAiOp] = useState('eq')
@@ -713,6 +696,11 @@ export function DatasetDetailPage({
     }
   }
 
+  const headerTags = (c.tags || '')
+    .split(/[,，]/)
+    .map((t) => t.trim())
+    .filter(Boolean)
+
   return (
     <div className="pageStack">
       <div className="pageHead">
@@ -721,11 +709,29 @@ export function DatasetDetailPage({
             <Mark kind={c.modality} />
             <h1>{c.title}</h1>
             <StateBadge state={c.state} archived={c.archived} />
+            <span className={`kindBadge ${c.dataset_kind || 'RAW'}`} style={{ marginLeft: 0 }}>
+              {datasetKindLabels[c.dataset_kind || 'RAW'] || c.dataset_kind || '原始数据'}
+            </span>
+            {c.dataset_kind === 'MASTER_DATA' && c.master_domain && (
+              <span className="pill neutral">主题域: {c.master_domain}</span>
+            )}
             <span className="pill neutral">gen {c.generation}</span>
           </div>
-          <p>
-            <code>{c.slug}</code> · {c.owner_name} · <span className="nowrap">{date(c.updated_at)} 更新</span>
+          <p className="inline" style={{ marginTop: 6, gap: 6 }}>
+            <code>{c.slug}</code>
+            <CopyButton text={c.slug} label="复制标识" compact />
+            <span>· {c.owner_name} · <span className="nowrap">{date(c.updated_at)} 更新</span></span>
           </p>
+          <div className="headerTagStrip">
+            {c.category && <span className="metaPill cat">{c.category}</span>}
+            {c.modality && <span className="metaPill">{c.modality}</span>}
+            {c.task && <span className="metaPill">{c.task}</span>}
+            {c.license && <span className="metaPill">{c.license}</span>}
+            {c.source && <span className="metaPill">{c.source}</span>}
+            {headerTags.map((t) => (
+              <span key={t} className="tagBadge">{t}</span>
+            ))}
+          </div>
         </div>
         <fieldset disabled={busy} className="btnRow">
           <select
@@ -789,23 +795,66 @@ export function DatasetDetailPage({
       {c.withdraw_reason && <p className="error">撤回原因：{c.withdraw_reason}</p>}
 
       <div className="kpiStrip card">
-        <div><small>逻辑文件</small><b>{c.files.toLocaleString()}</b></div>
+        <div>
+          <small>逻辑文件</small>
+          <div className="kpiValueRow">
+            <b>{c.files.toLocaleString()}</b>
+            <small>{size(c.bytes)}</small>
+          </div>
+        </div>
         <div><small>结构化行</small><b>{c.rows.toLocaleString()}</b></div>
         <div><small>已关联样本</small><b>{c.samples ? c.samples.toLocaleString() : '未统计'}</b></div>
         <div><small>发布阻断项</small><b>{blockers.length}</b></div>
       </div>
 
       <nav className="tabs">
-        <button className={tab === 'files' ? 'active' : ''} onClick={() => setTab('files')}>文件与预览</button>
-        <button className={tab === 'readme' ? 'active' : ''} onClick={() => { setReadmeDraft(c.readme_md || ''); setTab('readme') }}>说明文档</button>
+        <button className={tab === 'overview' ? 'active' : ''} onClick={() => setTab('overview')}>数据集介绍</button>
+        <button className={tab === 'files' ? 'active' : ''} onClick={() => setTab('files')}>
+          数据文件与预览 <span>{files.length}</span>
+        </button>
         <button className={tab === 'ai' ? 'active' : ''} onClick={() => setTab('ai')}>血缘与 AI 探索</button>
         <button className={tab === 'diff' ? 'active' : ''} onClick={() => setTab('diff')}>版本对比</button>
-        <button className={tab === 'card' ? 'active' : ''} onClick={() => setTab('card')}>数据集卡片</button>
         <button className={tab === 'quality' ? 'active' : ''} onClick={() => setTab('quality')}>
           质量与字典 {(blockers.length > 0 || c.missing_rows + c.duplicate_rows > 0) && <i className="dot" />}
         </button>
         <button className={tab === 'audit' ? 'active' : ''} onClick={() => setTab('audit')}>操作记录</button>
       </nav>
+
+      {tab === 'overview' && (
+        <DatasetIntroView
+          workspace={workspace}
+          card={c}
+          files={files}
+          versions={versions}
+          batches={batches}
+          lineage={lineage}
+          isDraft={isDraft}
+          isEditor={isEditor}
+          busy={busy}
+          initialEditReadme={autoEditReadme}
+          onOpenFile={setPreview}
+          onSwitchTab={setTab}
+          onOpenSdk={() => setModal('sdk')}
+          onReload={onReload}
+          onForkAndEditReadme={() => {
+            pendingEditReadmeDatasetId = c.dataset_id
+            runAction(`${baseRev}/fork`, { note: `基于 v${c.number} 派生以编辑说明文档` })
+          }}
+          onSaveReadme={async (md) => {
+            setBusy(true)
+            setError('')
+            try {
+              await api(`${baseRev}/readme`, 'PUT', { readme_md: md, expected_generation: c.generation })
+              onReload(c.dataset_id, c.id)
+            } catch (e) {
+              setError((e as Error).message)
+              throw e
+            } finally {
+              setBusy(false)
+            }
+          }}
+        />
+      )}
 
       {tab === 'files' && (
         <section className="card">
@@ -936,55 +985,6 @@ export function DatasetDetailPage({
         </div>
       )}
 
-      {tab === 'readme' && (
-        <section className="card pad">
-          <div className="cardHead" style={{ padding: '0 0 12px 0', marginBottom: 14 }}>
-            <strong>数据集说明文档（Markdown）</strong>
-            {isDraft && !readmeEdit && (
-              <button onClick={() => { setReadmeDraft(c.readme_md || ''); setReadmeEdit(true) }}>
-                编辑说明文档
-              </button>
-            )}
-          </div>
-          {readmeEdit ? (
-            <div>
-              <textarea
-                aria-label="数据集说明文档编辑器"
-                rows={12}
-                style={{ width: '100%', fontFamily: 'ui-monospace, monospace' }}
-                value={readmeDraft}
-                onChange={(e) => setReadmeDraft(e.target.value)}
-                placeholder="# 数据集说明&#10;&#10;## 数据背景&#10;..."
-              />
-              <div className="btnRow" style={{ marginTop: 12, justifyContent: 'flex-end' }}>
-                <button onClick={() => setReadmeEdit(false)}>取消</button>
-                <button
-                  className="primary"
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true)
-                    setError('')
-                    try {
-                      await api(`${baseRev}/readme`, 'PUT', { readme_md: readmeDraft, expected_generation: c.generation })
-                      setReadmeEdit(false)
-                      onReload(c.dataset_id, c.id)
-                    } catch (e) {
-                      setError((e as Error).message)
-                    } finally {
-                      setBusy(false)
-                    }
-                  }}
-                >
-                  保存说明文档
-                </button>
-              </div>
-            </div>
-          ) : (
-            <SimpleMarkdown content={c.readme_md || ''} />
-          )}
-        </section>
-      )}
-
       {tab === 'ai' && (
         <div className="pageStack">
           <div className="lineageGrid">
@@ -1100,49 +1100,6 @@ export function DatasetDetailPage({
             <pre className="cmdBlock" style={{ marginTop: 14 }}>{`# CLI / AI Agent 直接调用示例\nhdg ai profile ${c.slug} --workspace ${workspace.code} --json\nhdg ai query ${c.slug} --workspace ${workspace.code} --limit 20 --json`}</pre>
           </section>
         </div>
-      )}
-
-      {tab === 'card' && (
-        <section className="card pad">
-          <h2>数据集说明</h2>
-          <p>{c.summary || '请补充简介及用途'}</p>
-          <dl>
-            <div><dt>唯一标识</dt><dd><code>{c.slug}</code></dd></div>
-            <div><dt>数据集形态</dt><dd>{datasetKindLabels[c.dataset_kind || 'RAW'] || c.dataset_kind || '原始数据'}{c.master_domain ? ` · ${c.master_domain} (${c.entity_key_field})` : ''}</dd></div>
-            <div><dt>数据分类</dt><dd>{c.category || '未分类'}</dd></div>
-            <div><dt>主要模态</dt><dd>{c.modality}</dd></div>
-            <div><dt>研究任务</dt><dd>{c.task || '待填写'}</dd></div>
-            <div><dt>来源</dt><dd>{c.source || '待填写'}</dd></div>
-            <div><dt>授权条件</dt><dd>{c.license || '待填写'}</dd></div>
-            <div><dt>标签</dt><dd>{c.tags ? c.tags.split(/[,，]/).map((t) => t.trim()).filter(Boolean).map((t) => <span key={t} className="tagBadge">{t}</span>) : '—'}</dd></div>
-            <div><dt>清单摘要</dt><dd className="mono">{c.manifest_digest || '—'}</dd></div>
-            <div><dt>规范摘要</dt><dd className="mono">{c.spec_digest || '历史未绑定'}</dd></div>
-          </dl>
-          {batches.length > 0 && (
-            <>
-              <h2 style={{ marginTop: 24 }}>入湖批次</h2>
-              <div className="scroll">
-                <table>
-                  <thead>
-                    <tr><th>批次号</th><th>来源说明</th><th>文件数</th><th>行数</th><th>代次</th><th>时间</th></tr>
-                  </thead>
-                  <tbody>
-                    {batches.map((b) => (
-                      <tr key={b.id}>
-                        <td><code>{b.code}</code></td>
-                        <td>{b.source_label || '—'}</td>
-                        <td>{b.file_count}</td>
-                        <td>{b.row_count}</td>
-                        <td>gen {b.new_generation}</td>
-                        <td>{date(b.created_at)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-        </section>
       )}
 
       {tab === 'quality' && (

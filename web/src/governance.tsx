@@ -8,6 +8,7 @@ import {
   DictOptionsMap,
   GovernanceJob,
   GovernanceProvider,
+  states,
 } from './api'
 import { Modal } from './shared'
 
@@ -57,7 +58,7 @@ export function GovernancePage({
     setNotice('')
     try {
       const res = await api<GovernanceJob>(`/workspaces/${workspaceId}/ai/governance/jobs/${jobId}/run`, 'POST')
-      setNotice(`任务 ${res.code} 状态：${res.state}`)
+      setNotice(`任务 ${res.code} 状态：${states[res.state] || res.state}`)
       await loadAll()
     } catch (e) {
       setError((e as Error).message)
@@ -174,10 +175,12 @@ export function GovernancePage({
                       <small>{date(j.created_at)}</small>
                     </td>
                     <td className="nowrap">
-                      {canEdit && (j.state === 'DRAFT' || j.state === 'FAILED') && (
+                      {canEdit && (j.state === 'DRAFT' || j.state === 'FAILED') ? (
                         <button className="compactBtn" disabled={busyId === j.id} onClick={() => runExisting(j.id)}>
                           <Play size={13} /> 立即执行
                         </button>
+                      ) : (
+                        <span className="muted">—</span>
                       )}
                     </td>
                   </tr>
@@ -224,7 +227,7 @@ export function GovernancePage({
           close={() => setCreateMode(null)}
           done={(job) => {
             setCreateMode(null)
-            setNotice(`已创建并执行任务 ${job.code}（${job.state}）`)
+            setNotice(`已创建并执行任务 ${job.code}（${states[job.state] || job.state}）`)
             loadAll()
           }}
         />
