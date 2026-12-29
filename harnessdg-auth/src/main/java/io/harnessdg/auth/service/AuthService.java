@@ -199,6 +199,26 @@ public class AuthService implements ApplicationRunner {
         return new LoginResult(rawSession, csrfToken, userMap, listUserWorkspaces(uid, isAdmin));
     }
 
+    /**
+     * Explicit transitional scopes granted to legacy V2 OAuth tokens whose stored scope column was empty.
+     * Never interpreted as unrestricted wildcard access.
+     */
+    public static final Set<String> V2_TRANSITION_SCOPES = Set.of(
+            "v2:legacy", "dataset:read", "dataset:query", "dataset:download", "dataset:write"
+    );
+
+    static Set<String> parseTokenScopes(String rawScope) {
+        if (rawScope == null || rawScope.isBlank()) {
+            return V2_TRANSITION_SCOPES;
+        }
+        Set<String> out = new LinkedHashSet<>();
+        for (String tok : rawScope.split("[\\s,]+")) {
+            String s = tok.strip();
+            if (!s.isEmpty()) out.add(s);
+        }
+        return out.isEmpty() ? V2_TRANSITION_SCOPES : Collections.unmodifiableSet(out);
+    }
+
     public Optional<Principal> resolveSession(String rawSessionToken) {
         if (rawSessionToken == null || rawSessionToken.isBlank()) return Optional.empty();
         var rows = repo.findActiveSessionByHash(sha256Hex(rawSessionToken));
@@ -208,7 +228,8 @@ public class AuthService implements ApplicationRunner {
         repo.touchSession(sid);
         return Optional.of(new Principal(
                 (long) r.get("uid"), (String) r.get("username"), (String) r.get("display_name"),
-                (boolean) r.get("is_platform_admin"), "WEB", sid, ((String) r.get("csrf_token")).strip(), null
+                (boolean) r.get("is_platform_admin"), "WEB", sid, ((String) r.get("csrf_token")).strip(), null,
+                Set.of("*"), "USER", null, null, null, null
         ));
     }
 
@@ -217,10 +238,27 @@ public class AuthService implements ApplicationRunner {
         var rows = repo.findActiveOAuthAccessByHash(sha256Hex(rawAccessToken));
         if (rows.isEmpty()) return Optional.empty();
         var r = rows.get(0);
+        Set<String> scopes = parseTokenScopes(Objects.toString(r.get("scope"), ""));
         return Optional.of(new Principal(
                 (long) r.get("uid"), (String) r.get("username"), (String) r.get("display_name"),
-                (boolean) r.get("is_platform_admin"), "SDK", (UUID) r.get("tid"), "", (Long) r.get("workspace_id")
+                (boolean) r.get("is_platform_admin"), "SDK", (UUID) r.get("tid"), "", (Long) r.get("workspace_id"),
+                scopes, "USER", null, null, null, null
         ));
+    }
+
+    public void requireScope(Principal principal, String requiredScope) {
+        if (principal == null) {
+            throw new ApiError(401, "UNAUTHORIZED", "请先登录后再访问");
+        }
+        if (principal.isWeb()) {
+            return;
+        }
+        if (!principal.hasScope(requiredScope)) {
+            audit.record(principal.tokenWorkspaceId(), null, null, principal, "scope_denied", "token",
+                    String.valueOf(principal.sessionOrTokenId()), null, "DENIED",
+                    "缺少所需令牌 Scope: " + requiredScope, Map.of());
+            throw new ApiError(403, "SCOPE_DENIED", "当前访问凭据缺少所需授权范围：" + requiredScope);
+        }
     }
 
     @Transactional

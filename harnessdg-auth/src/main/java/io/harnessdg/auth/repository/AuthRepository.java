@@ -86,7 +86,7 @@ public class AuthRepository {
 
     public List<Map<String, Object>> findActiveOAuthAccessByHash(String accessHash) {
         return db.queryForList("""
-                SELECT t.id AS tid, t.workspace_id, u.id AS uid, u.username, u.display_name, u.is_platform_admin
+                SELECT t.id AS tid, t.workspace_id, t.scope, u.id AS uid, u.username, u.display_name, u.is_platform_admin
                 FROM oauth_token t JOIN app_user u ON u.id = t.user_id
                 WHERE t.access_hash = ? AND NOT t.revoked AND t.access_expires_at > now()
                   AND u.status = 'ACTIVE' AND NOT u.is_legacy

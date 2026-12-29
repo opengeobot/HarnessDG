@@ -11,12 +11,17 @@ import org.springframework.web.servlet.config.annotation.*;
 
 @Component
 public class RbacInterceptor implements HandlerInterceptor, WebMvcConfigurer {
-    private static final Set<String> PUBLIC_V2 = Set.of(
+    private static final Set<String> PUBLIC_PATHS = Set.of(
             "/api/v2/auth/login",
             "/api/v2/auth/activate",
             "/api/v2/auth/reset-password",
             "/api/v2/oauth/token",
-            "/api/v2/oauth/revoke"
+            "/api/v2/oauth/revoke",
+            "/api/v3/auth/login",
+            "/api/v3/auth/activate",
+            "/api/v3/auth/reset-password",
+            "/api/v3/oauth/token",
+            "/api/v3/oauth/revoke"
     );
 
     private final AuthService auth;
@@ -30,13 +35,19 @@ public class RbacInterceptor implements HandlerInterceptor, WebMvcConfigurer {
         registry.addInterceptor(this).addPathPatterns("/api/**");
     }
 
+    static boolean isSupportedApiUri(String uri) {
+        return uri.startsWith("/api/v2/") || uri.equals("/api/v2")
+                || uri.startsWith("/api/v3/") || uri.equals("/api/v3")
+                || uri.equals("/api/v3/mcp");
+    }
+
     @Override
     public boolean preHandle(HttpServletRequest req, HttpServletResponse res, Object handler) {
         String uri = req.getRequestURI();
-        if (!uri.startsWith("/api/v2/") && !uri.equals("/api/v2")) {
-            throw new ApiError(401, "LEGACY_AUTH_DISABLED", "旧版访问密钥接口已停用，请使用个人账号通过 /api/v2 登录");
+        if (!isSupportedApiUri(uri)) {
+            throw new ApiError(401, "LEGACY_AUTH_DISABLED", "旧版访问密钥接口已停用，请使用个人账号通过 /api/v2 或 /api/v3 登录");
         }
-        if (PUBLIC_V2.contains(uri)) {
+        if (PUBLIC_PATHS.contains(uri)) {
             return true;
         }
         String authHeader = req.getHeader("Authorization");
