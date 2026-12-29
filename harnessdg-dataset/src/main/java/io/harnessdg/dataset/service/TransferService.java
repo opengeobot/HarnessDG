@@ -280,52 +280,86 @@ public class TransferService {
         return out;
     }
 
-    @Transactional
     public Map<String, Object> uploadPart(Principal actor, long wid, UUID tid, UUID oid, int partNum,
                                           long offsetStart, int length, String expectedSha, InputStream body) {
         auth.requireWorkspaceRole(actor, wid, "editor");
-        var task = repo.lockTask(tid, wid);
-        if (!actor.platformAdmin() && ((Number) task.get("created_by")).longValue() != actor.userId()) {
-            throw new ApiError(403, "FORBIDDEN", "只能上传本人创建的传输任务");
-        }
-        String tState = (String) task.get("state");
-        if (!Set.of("TRANSFERRING", "PAUSED").contains(tState)) {
-            throw new ApiError(409, "CONFLICT", "当前任务状态不允许上传分块：" + tState);
-        }
-        var obj = repo.lockTransferObject(oid, tid);
-        int partCount = ((Number) obj.get("part_count")).intValue();
-        int partSize = ((Number) obj.get("part_size")).intValue();
-        long totalBytes = ((Number) obj.get("total_bytes")).longValue();
-        check(partNum >= 1 && partNum <= partCount, "块序号越界：" + partNum);
-        long expectedOffset = (long) (partNum - 1) * partSize;
-        int expectedLen = (int) Math.min(partSize, totalBytes - expectedOffset);
-        check(offsetStart == expectedOffset, "块起始偏移不正确，期望 " + expectedOffset);
-        check(length == expectedLen, "块长度不正确，期望 " + expectedLen);
-
-        var existingPart = repo.findTransferPart(oid, partNum);
-        if (!existingPart.isEmpty()) {
-            String prevSha = ((String) existingPart.get(0).get("sha256")).strip();
-            if (prevSha.equalsIgnoreCase(expectedSha)) {
-                long objConfirmed = ((Number) obj.get("confirmed_bytes")).longValue();
-                long taskConfirmed = ((Number) task.get("confirmed_bytes")).longValue();
-                return Map.of("part_number", partNum, "sha256", prevSha, "idempotent", true,
-                        "object_confirmed_bytes", objConfirmed, "task_confirmed_bytes", taskConfirmed);
+        // Phase A: short read transaction (no row locks held during request body streaming)
+        Map<String, Object> idempotentResp = tx.execute(status -> {
+            var task = repo.findTaskCreator(tid, wid);
+            if (!actor.platformAdmin() && ((Number) task.get("created_by")).longValue() != actor.userId()) {
+                throw new ApiError(403, "FORBIDDEN", "只能上传本人创建的传输任务");
             }
-            recordError(tid, "PART_UPLOAD", oid, (String) obj.get("display_name"), null, "", partNum,
-                    "PART_CONFLICT", "同序号分块摘要与已确认内容冲突，禁止覆盖", false);
-            throw new ApiError(409, "PART_CONFLICT", "分块 #" + partNum + " 摘要与已确认内容冲突，禁止覆盖",
-                    false, Map.of("part", partNum));
+            var obj = repo.findTransferObject(oid, tid);
+            String tState = Objects.toString(task.get("state"), "");
+            if (!Set.of("TRANSFERRING", "PAUSED").contains(tState)) {
+                throw new ApiError(409, "CONFLICT", "当前任务状态不允许上传分块：" + tState);
+            }
+            int partCount = ((Number) obj.get("part_count")).intValue();
+            int partSize = ((Number) obj.get("part_size")).intValue();
+            long totalBytes = ((Number) obj.get("total_bytes")).longValue();
+            check(partNum >= 1 && partNum <= partCount, "块序号越界：" + partNum);
+            long expectedOffset = (long) (partNum - 1) * partSize;
+            int expectedLen = (int) Math.min(partSize, totalBytes - expectedOffset);
+            check(offsetStart == expectedOffset, "块起始偏移不正确，期望 " + expectedOffset);
+            check(length == expectedLen, "块长度不正确，期望 " + expectedLen);
+
+            var existingPart = repo.findTransferPart(oid, partNum);
+            if (!existingPart.isEmpty()) {
+                String prevSha = ((String) existingPart.get(0).get("sha256")).strip();
+                if (prevSha.equalsIgnoreCase(expectedSha)) {
+                    long objConfirmed = ((Number) obj.get("confirmed_bytes")).longValue();
+                    long taskConfirmed = task.get("confirmed_bytes") instanceof Number n ? n.longValue() : repo.sumTaskConfirmedBytes(tid);
+                    return Map.of("part_number", partNum, "sha256", prevSha, "idempotent", true,
+                            "object_confirmed_bytes", objConfirmed, "task_confirmed_bytes", taskConfirmed);
+                }
+                recordError(tid, "PART_UPLOAD", oid, (String) obj.get("display_name"), null, "", partNum,
+                        "PART_CONFLICT", "同序号分块摘要与已确认内容冲突，禁止覆盖", false);
+                throw new ApiError(409, "PART_CONFLICT", "分块 #" + partNum + " 摘要与已确认内容冲突，禁止覆盖",
+                        false, Map.of("part", partNum));
+            }
+            return null;
+        });
+        if (idempotentResp != null) {
+            return idempotentResp;
         }
 
+        // Phase B: stream part bytes to staging & verify SHA-256 completely outside DB locks
         store.writePart(wid, tid, oid, partNum, body, length, expectedSha);
 
-        repo.insertTransferPart(oid, partNum, offsetStart, length, expectedSha.toLowerCase(Locale.ROOT));
-        long objConfirmed = repo.sumObjectConfirmedBytes(oid);
-        repo.updateObjectUploading(oid, objConfirmed);
-        long taskConfirmed = repo.sumTaskConfirmedBytes(tid);
-        repo.updateTaskTransferring(tid, taskConfirmed);
-        return Map.of("part_number", partNum, "sha256", expectedSha.toLowerCase(Locale.ROOT),
-                "idempotent", false, "object_confirmed_bytes", objConfirmed, "task_confirmed_bytes", taskConfirmed);
+        // Phase C: short write transaction to re-verify permission/state and commit confirmed part
+        return tx.execute(status -> {
+            auth.requireWorkspaceRole(actor, wid, "editor");
+            var task = repo.lockTask(tid, wid);
+            if (!actor.platformAdmin() && ((Number) task.get("created_by")).longValue() != actor.userId()) {
+                throw new ApiError(403, "FORBIDDEN", "只能上传本人创建的传输任务");
+            }
+            String tState = (String) task.get("state");
+            if (!Set.of("TRANSFERRING", "PAUSED").contains(tState)) {
+                throw new ApiError(409, "CONFLICT", "当前任务状态不允许上传分块：" + tState);
+            }
+            var obj = repo.lockTransferObject(oid, tid);
+            var existingPart = repo.findTransferPart(oid, partNum);
+            if (!existingPart.isEmpty()) {
+                String prevSha = ((String) existingPart.get(0).get("sha256")).strip();
+                if (prevSha.equalsIgnoreCase(expectedSha)) {
+                    long objConfirmed = ((Number) obj.get("confirmed_bytes")).longValue();
+                    long taskConfirmed = ((Number) task.get("confirmed_bytes")).longValue();
+                    return Map.of("part_number", partNum, "sha256", prevSha, "idempotent", true,
+                            "object_confirmed_bytes", objConfirmed, "task_confirmed_bytes", taskConfirmed);
+                }
+                recordError(tid, "PART_UPLOAD", oid, (String) obj.get("display_name"), null, "", partNum,
+                        "PART_CONFLICT", "同序号分块摘要与已确认内容冲突，禁止覆盖", false);
+                throw new ApiError(409, "PART_CONFLICT", "分块 #" + partNum + " 摘要与已确认内容冲突，禁止覆盖",
+                        false, Map.of("part", partNum));
+            }
+            repo.insertTransferPart(oid, partNum, offsetStart, length, expectedSha.toLowerCase(Locale.ROOT));
+            long objConfirmed = repo.sumObjectConfirmedBytes(oid);
+            repo.updateObjectUploading(oid, objConfirmed);
+            long taskConfirmed = repo.sumTaskConfirmedBytes(tid);
+            repo.updateTaskTransferring(tid, taskConfirmed);
+            return Map.of("part_number", partNum, "sha256", expectedSha.toLowerCase(Locale.ROOT),
+                    "idempotent", false, "object_confirmed_bytes", objConfirmed, "task_confirmed_bytes", taskConfirmed);
+        });
     }
 
     public Map<String, Object> listObjectParts(Principal actor, long wid, UUID tid, UUID oid) {

@@ -54,7 +54,7 @@ public class TransferRepository {
     }
 
     public Map<String, Object> findTaskCreator(UUID tid, long wid) {
-        return db.queryForMap("SELECT created_by FROM upload_task WHERE id=? AND workspace_id=?", tid, wid);
+        return db.queryForMap("SELECT created_by, state, confirmed_bytes FROM upload_task WHERE id=? AND workspace_id=?", tid, wid);
     }
 
     public void upsertTransferObject(UUID objId, UUID tid, int idx, String kind, String name,
