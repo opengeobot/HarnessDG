@@ -32,10 +32,11 @@ public class DatasetService {
     private final TransferService transfers;
     private final StructuredRowReader rowReader;
     private final CasService cas;
+    private final QualityGateService qualityGate;
 
     public DatasetService(DatasetRepository repo, AuthService auth, AuditService audit, DictionaryService dicts,
                           StorageService store, WorkerRunner worker, TransferService transfers,
-                          StructuredRowReader rowReader, CasService cas) {
+                          StructuredRowReader rowReader, CasService cas, QualityGateService qualityGate) {
         this.repo = repo;
         this.auth = auth;
         this.audit = audit;
@@ -45,6 +46,7 @@ public class DatasetService {
         this.transfers = transfers;
         this.rowReader = rowReader;
         this.cas = cas;
+        this.qualityGate = qualityGate;
     }
 
     public record DownloadAsset(String path, String sha256, long bytes, Path resolvedPath) {}
@@ -553,6 +555,7 @@ public class DatasetService {
                 cas.assertNotCorrupt(wid, fSha);
                 store.resolveVerified(repo.findAssetStorageKey(f.get("id")), fSha);
             }
+            qualityGate.assertGatePassedForSubmit(actor, wid, did, rid);
             String digest = transfers.computeRevisionManifestDigest(rid);
             long newGen = ((Number) rev.get("generation")).longValue() + 1;
             repo.submitRevision(rid, newGen, digest, actor.userId());
@@ -584,6 +587,7 @@ public class DatasetService {
                 cas.assertNotCorrupt(wid, fSha);
                 store.resolveVerified(repo.findAssetStorageKey(f.get("id")), fSha);
             }
+            qualityGate.evaluateAndFreezeForPublish(actor, wid, did, rid);
             String digest = transfers.computeRevisionManifestDigest(rid);
             repo.publishRevision(rid, digest, actor.userId());
             repo.setDefaultRevision(did, rid);
