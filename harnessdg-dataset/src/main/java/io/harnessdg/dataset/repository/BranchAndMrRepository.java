@@ -200,7 +200,7 @@ public class BranchAndMrRepository {
         return graph;
     }
 
-    public void publishRevisionDirect(long rid, String manifestDigest, String commitDigest, long actorId) {
+    public void publishRevisionDirect(long rid, String manifestDigest, String commitDigest, Long actorId) {
         db.update("""
                 UPDATE revision SET state='PUBLISHED', manifest_digest=?, commit_digest=?, commit_digest_version='v3.0',
                 published_by=?, published_at=clock_timestamp(), updated_at=clock_timestamp()

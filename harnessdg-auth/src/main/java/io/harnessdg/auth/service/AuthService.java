@@ -20,8 +20,14 @@ import static io.harnessdg.common.exception.ApiError.check;
 public class AuthService implements ApplicationRunner {
     public static final String SESSION_COOKIE = "hdg_session";
     public static final String CSRF_COOKIE = "hdg_csrf";
-    public static final Set<String> WORKSPACE_ROLES = Set.of("dict_admin", "editor", "reviewer", "reader");
-    public static final List<String> ALL_WORKSPACE_ROLES = List.of("dict_admin", "editor", "reviewer", "reader");
+    public static final Set<String> WORKSPACE_ROLES = Set.of("workspace_admin", "dict_admin", "editor", "reviewer", "reader");
+    public static final List<String> ALL_WORKSPACE_ROLES = List.of("workspace_admin", "dict_admin", "editor", "reviewer", "reader");
+    public static final Set<String> TOKEN_PREFIXES = Set.of("hdg_pat_", "hdg_sa_", "hdg_shr_", "hdg_ctb_");
+    private static final Set<String> WORKSPACE_ANY_SCOPES = Set.of(
+            "dataset:read", "dataset:query", "dataset:download", "dataset:write",
+            "dataset:review", "dict:write", "share:manage", "workspace:admin",
+            "mcp:read", "mcp:govern", "admin:all"
+    );
 
     private static final SecureRandom RNG = new SecureRandom();
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
@@ -41,6 +47,7 @@ public class AuthService implements ApplicationRunner {
     @Value("${dg.auth.max-failed-logins:5}") int maxFailedLogins;
     @Value("${dg.auth.lock-minutes:15}") int lockMinutes;
     @Value("${dg.auth.cookie-secure:false}") boolean cookieSecure;
+    @Value("${dg.governance.admin-bypass-sod:true}") boolean adminBypassSod = true;
 
     public AuthService(AuthRepository repo, AuditService audit) {
         this.repo = repo;
@@ -244,6 +251,177 @@ public class AuthService implements ApplicationRunner {
                 (boolean) r.get("is_platform_admin"), "SDK", (UUID) r.get("tid"), "", (Long) r.get("workspace_id"),
                 scopes, "USER", null, null, null, null
         ));
+    }
+
+    public static boolean isAccessTokenFormat(String rawToken) {
+        if (rawToken == null) return false;
+        for (String p : TOKEN_PREFIXES) {
+            if (rawToken.startsWith(p)) return true;
+        }
+        return false;
+    }
+
+    static Set<String> parseStrictScopes(String rawScope) {
+        if (rawScope == null || rawScope.isBlank()) {
+            return Set.of();
+        }
+        Set<String> out = new LinkedHashSet<>();
+        for (String tok : rawScope.split("[\\s,]+")) {
+            String s = tok.strip();
+            if (!s.isEmpty()) out.add(s);
+        }
+        return Collections.unmodifiableSet(out);
+    }
+
+    public Optional<Principal> resolveAccessToken(String rawToken) {
+        if (!isAccessTokenFormat(rawToken)) return Optional.empty();
+        var rows = repo.findActiveAccessTokenByHash(sha256Hex(rawToken));
+        if (rows.isEmpty()) return Optional.empty();
+        var r = rows.get(0);
+        String tokenType = Objects.toString(r.get("token_type"), "");
+        long tokenId = ((Number) r.get("token_id")).longValue();
+        long wid = ((Number) r.get("workspace_id")).longValue();
+        String prefix = Objects.toString(r.get("token_prefix"), tokenType);
+        Set<String> scopes = parseStrictScopes(Objects.toString(r.get("scopes"), ""));
+        Long boundDid = r.get("dataset_id") instanceof Number n ? n.longValue() : null;
+        Long boundSvId = r.get("share_view_id") instanceof Number n ? n.longValue() : null;
+        Long boundBid = r.get("target_branch_id") instanceof Number n ? n.longValue() : null;
+
+        repo.touchAccessToken(tokenId);
+
+        return switch (tokenType) {
+            case "PAT" -> {
+                if (!"ACTIVE".equals(r.get("user_status")) || Boolean.TRUE.equals(r.get("is_legacy"))) {
+                    yield Optional.empty();
+                }
+                yield Optional.of(new Principal(
+                        ((Number) r.get("user_id")).longValue(),
+                        String.valueOf(r.get("username")),
+                        String.valueOf(r.get("display_name")),
+                        Boolean.TRUE.equals(r.get("is_platform_admin")),
+                        "SDK", UUID.nameUUIDFromBytes(("pat:" + tokenId).getBytes(StandardCharsets.UTF_8)),
+                        "", wid, scopes, "PAT", tokenId, boundDid, null, boundBid
+                ));
+            }
+            case "SA" -> {
+                if (!"ACTIVE".equals(r.get("sa_status"))) {
+                    yield Optional.empty();
+                }
+                String saCode = Objects.toString(r.get("sa_code"), "sa-" + tokenId);
+                String saName = Objects.toString(r.get("sa_name"), saCode);
+                yield Optional.of(new Principal(
+                        0L, "sa:" + saCode, saName, false,
+                        "SA", UUID.nameUUIDFromBytes(("sa:" + tokenId).getBytes(StandardCharsets.UTF_8)),
+                        "", wid, scopes, "SA", tokenId, boundDid, null, boundBid
+                ));
+            }
+            case "SHARE" -> {
+                if (!"ACTIVE".equals(r.get("share_status"))) {
+                    yield Optional.empty();
+                }
+                yield Optional.of(new Principal(
+                        0L, "share:" + prefix, "分享令牌 " + prefix, false,
+                        "SHARE", UUID.nameUUIDFromBytes(("shr:" + tokenId).getBytes(StandardCharsets.UTF_8)),
+                        "", wid, scopes, "SHARE", tokenId, boundDid, boundSvId, boundBid
+                ));
+            }
+            case "CONTRIB" -> Optional.of(new Principal(
+                    0L, "contrib:" + prefix, "外部投稿 " + prefix, false,
+                    "CONTRIB", UUID.nameUUIDFromBytes(("ctb:" + tokenId).getBytes(StandardCharsets.UTF_8)),
+                    "", wid, scopes, "CONTRIB", tokenId, boundDid, null, boundBid
+            ));
+            default -> Optional.empty();
+        };
+    }
+
+    public boolean isFailClosedScoped(Principal p) {
+        if (p == null || p.isWeb()) return false;
+        Set<String> s = p.scopes();
+        if (s == null) return true;
+        return !s.contains("*") && !s.contains("v2:legacy");
+    }
+
+    private void checkIsolatedTokenBlocked(Principal p, long wid) {
+        if ("SHARE".equals(p.actorType()) || "CONTRIB".equals(p.actorType())) {
+            audit.record(wid, null, null, p, "scope_denied", "token",
+                    String.valueOf(p.actorTokenId()), null, "DENIED",
+                    p.actorType() + " 令牌禁止访问工作区常规接口", Map.of());
+            throw new ApiError(403, "SCOPE_DENIED", "当前专用令牌无权访问工作区常规接口");
+        }
+    }
+
+    private static Set<String> scopesSatisfyingRole(String role) {
+        return switch (role) {
+            case "reader" -> Set.of("dataset:read", "dataset:query", "dataset:download", "dataset:write", "dataset:review", "workspace:admin", "admin:all", "mcp:read");
+            case "editor" -> Set.of("dataset:write", "workspace:admin", "admin:all", "mcp:govern");
+            case "reviewer" -> Set.of("dataset:review", "workspace:admin", "admin:all");
+            case "dict_admin" -> Set.of("dict:write", "workspace:admin", "admin:all");
+            case "workspace_admin" -> Set.of("workspace:admin", "admin:all");
+            default -> Set.of();
+        };
+    }
+
+    private void enforceScopeCeilingForRole(Principal p, long wid, String... allowedRoles) {
+        if (!isFailClosedScoped(p)) return;
+        for (String role : allowedRoles) {
+            for (String needed : scopesSatisfyingRole(role)) {
+                if (p.hasScope(needed)) return;
+            }
+        }
+        audit.record(wid, null, null, p, "scope_denied", "token",
+                String.valueOf(p.actorTokenId()), null, "DENIED",
+                "令牌 Scope 不满足角色要求: " + String.join("/", allowedRoles), Map.of());
+        throw new ApiError(403, "SCOPE_DENIED", "当前令牌授权范围不足以执行此操作");
+    }
+
+    private void enforceScopeCeilingForMember(Principal p, long wid) {
+        if (!isFailClosedScoped(p)) return;
+        for (String sc : WORKSPACE_ANY_SCOPES) {
+            if (p.hasScope(sc)) return;
+        }
+        audit.record(wid, null, null, p, "scope_denied", "token",
+                String.valueOf(p.actorTokenId()), null, "DENIED",
+                "令牌缺乏任何工作区访问 Scope", Map.of());
+        throw new ApiError(403, "SCOPE_DENIED", "当前令牌缺乏工作区访问授权范围");
+    }
+
+    private Set<String> deriveRolesFromScopes(Set<String> scopes) {
+        Set<String> out = new LinkedHashSet<>();
+        for (String role : ALL_WORKSPACE_ROLES) {
+            for (String s : scopesSatisfyingRole(role)) {
+                if (scopes.contains(s) || scopes.contains("*")) {
+                    out.add(role);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    public void assertDatasetAcl(Principal actor, long wid, long did, String permission) {
+        if (actor == null) return;
+        if (actor.boundDatasetId() != null && !actor.boundDatasetId().equals(did)) {
+            throw new ApiError(403, "SCOPE_DENIED", "当前令牌仅限访问绑定的数据集");
+        }
+        List<String> checkPerms = new ArrayList<>();
+        checkPerms.add(permission.toUpperCase(Locale.ROOT));
+        if (!"ADMIN".equalsIgnoreCase(permission)) checkPerms.add("ADMIN");
+        if (Set.of("QUERY", "DOWNLOAD").contains(permission.toUpperCase(Locale.ROOT))) {
+            checkPerms.add("READ");
+        }
+        if (actor.userId() > 0 && repo.countDatasetAclDeny(did, "USER", actor.userId(), checkPerms) > 0) {
+            audit.record(wid, did, null, actor, "acl_denied", "dataset", String.valueOf(did),
+                    null, "DENIED", "数据集显式 DENY ACL 拒绝 " + permission, Map.of());
+            throw new ApiError(403, "DATASET_ACL_DENIED", "数据集访问控制策略拒绝了您的 " + permission + " 请求");
+        }
+        if ("SA".equals(actor.actorType()) && actor.actorTokenId() != null) {
+            Long saId = repo.findServiceAccountIdByToken(actor.actorTokenId());
+            if (saId != null && repo.countDatasetAclDeny(did, "SERVICE_ACCOUNT", saId, checkPerms) > 0) {
+                audit.record(wid, did, null, actor, "acl_denied", "dataset", String.valueOf(did),
+                        null, "DENIED", "服务账号显式 DENY ACL 拒绝 " + permission, Map.of());
+                throw new ApiError(403, "DATASET_ACL_DENIED", "数据集访问控制策略拒绝了服务账号请求");
+            }
+        }
     }
 
     public void requireScope(Principal principal, String requiredScope) {
@@ -462,16 +640,24 @@ public class AuthService implements ApplicationRunner {
     }
 
     public Set<String> requireWorkspaceMember(Principal principal, long workspaceId) {
+        checkIsolatedTokenBlocked(principal, workspaceId);
         if (principal.tokenWorkspaceId() != null && !principal.tokenWorkspaceId().equals(workspaceId)) {
             audit.record(workspaceId, null, null, principal, "access_denied", "workspace",
                     String.valueOf(workspaceId), null, "DENIED", "跨工作区使用客户端凭据被拒绝", Map.of());
             throw new ApiError(403, "FORBIDDEN", "当前客户端授权仅限所属工作区使用");
         }
         if (!repo.workspaceExists(workspaceId)) throw new ApiError(404, "NOT_FOUND", "工作区不存在");
+        enforceScopeCeilingForMember(principal, workspaceId);
+        if ("SA".equals(principal.actorType())) {
+            return deriveRolesFromScopes(principal.scopes());
+        }
         if (principal.platformAdmin()) {
-            return new LinkedHashSet<>(ALL_WORKSPACE_ROLES);
+            return isFailClosedScoped(principal) ? deriveRolesFromScopes(principal.scopes()) : new LinkedHashSet<>(ALL_WORKSPACE_ROLES);
         }
         Set<String> roles = rolesInWorkspace(principal.userId(), workspaceId);
+        if (roles.contains("workspace_admin")) {
+            roles = new LinkedHashSet<>(ALL_WORKSPACE_ROLES);
+        }
         if (roles.isEmpty()) {
             audit.record(workspaceId, null, null, principal, "access_denied", "workspace",
                     String.valueOf(workspaceId), null, "DENIED", "无该工作区访问权限", Map.of());
@@ -481,16 +667,28 @@ public class AuthService implements ApplicationRunner {
     }
 
     public Set<String> requireWorkspaceRole(Principal principal, long workspaceId, String... allowedRoles) {
+        checkIsolatedTokenBlocked(principal, workspaceId);
         if (principal.tokenWorkspaceId() != null && !principal.tokenWorkspaceId().equals(workspaceId)) {
             audit.record(workspaceId, null, null, principal, "access_denied", "workspace",
                     String.valueOf(workspaceId), null, "DENIED", "跨工作区访问被拒绝", Map.of());
             throw new ApiError(403, "FORBIDDEN", "当前客户端授权仅限所属工作区使用");
         }
         if (!repo.workspaceExists(workspaceId)) throw new ApiError(404, "NOT_FOUND", "工作区不存在");
+        enforceScopeCeilingForRole(principal, workspaceId, allowedRoles);
+        if ("SA".equals(principal.actorType())) {
+            Set<String> derived = deriveRolesFromScopes(principal.scopes());
+            for (String expected : allowedRoles) {
+                if (derived.contains(expected)) return derived;
+            }
+            throw new ApiError(403, "SCOPE_DENIED", "服务账号缺少所需角色范围");
+        }
         if (principal.platformAdmin()) {
-            return new LinkedHashSet<>(ALL_WORKSPACE_ROLES);
+            return isFailClosedScoped(principal) ? deriveRolesFromScopes(principal.scopes()) : new LinkedHashSet<>(ALL_WORKSPACE_ROLES);
         }
         Set<String> roles = rolesInWorkspace(principal.userId(), workspaceId);
+        if (roles.contains("workspace_admin")) {
+            return new LinkedHashSet<>(ALL_WORKSPACE_ROLES);
+        }
         for (String expected : allowedRoles) {
             if (roles.contains(expected)) return roles;
         }
@@ -500,10 +698,10 @@ public class AuthService implements ApplicationRunner {
     }
 
     public void requirePlatformAdmin(Principal principal) {
-        if (!principal.platformAdmin()) {
+        if (!principal.platformAdmin() || (isFailClosedScoped(principal) && !principal.hasScope("admin:all"))) {
             audit.record(null, null, null, principal, "access_denied", "admin",
-                    "", null, "DENIED", "非平台管理员尝试执行管理操作", Map.of());
-            throw new ApiError(403, "FORBIDDEN", "仅平台管理员可执行该操作");
+                    "", null, "DENIED", "非平台管理员或令牌缺少 admin:all Scope", Map.of());
+            throw new ApiError(403, "FORBIDDEN", "仅平台管理员（且具 admin:all 授权）可执行该操作");
         }
     }
 
@@ -513,10 +711,10 @@ public class AuthService implements ApplicationRunner {
 
     public void assertCanReview(Principal principal, long workspaceId, long datasetId, long revisionId) {
         requireWorkspaceRole(principal, workspaceId, "reviewer");
-        if (principal.platformAdmin()) {
+        if (principal.platformAdmin() && adminBypassSod) {
             return;
         }
-        if (repo.countSelfWrites(revisionId, principal.userId()) > 0) {
+        if (principal.userId() > 0 && repo.countSelfWrites(revisionId, principal.userId()) > 0) {
             audit.record(workspaceId, datasetId, revisionId, principal, "self_review_blocked",
                     "revision", String.valueOf(revisionId), null, "DENIED", "禁止审核本人参与编写或提审的版本", Map.of());
             throw new ApiError(403, "SELF_REVIEW_FORBIDDEN", "职责分离：禁止审核本人创建、编辑或提审的版本");

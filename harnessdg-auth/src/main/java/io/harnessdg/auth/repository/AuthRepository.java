@@ -105,6 +105,51 @@ public class AuthRepository {
         db.update("UPDATE user_session SET revoked=true WHERE user_id=? AND NOT revoked", userId);
         db.update("UPDATE oauth_token SET revoked=true WHERE user_id=? AND NOT revoked", userId);
         db.update("UPDATE oauth_auth_code SET used_at=now() WHERE user_id=? AND used_at IS NULL", userId);
+        db.update("UPDATE access_token SET revoked_at=now() WHERE user_id=? AND revoked_at IS NULL", userId);
+    }
+
+    public List<Map<String, Object>> findActiveAccessTokenByHash(String tokenHash) {
+        return db.queryForList("""
+                SELECT t.id AS token_id, t.workspace_id, t.token_type, t.token_prefix,
+                       t.user_id, t.service_account_id, t.dataset_id, t.target_branch_id,
+                       t.share_view_id, t.scopes, t.auth_mode, t.passcode_hash,
+                       t.max_downloads, t.used_downloads, t.max_bytes, t.used_bytes,
+                       u.username, u.display_name, u.status AS user_status, u.is_platform_admin, u.is_legacy,
+                       sa.code AS sa_code, sa.name AS sa_name, sa.status AS sa_status,
+                       sv.public_id AS share_public_id, sv.status AS share_status, sv.auth_mode AS view_auth_mode
+                FROM access_token t
+                LEFT JOIN app_user u ON u.id = t.user_id
+                LEFT JOIN service_account sa ON sa.id = t.service_account_id
+                LEFT JOIN share_view sv ON sv.id = t.share_view_id
+                WHERE t.token_hash = ?
+                  AND t.revoked_at IS NULL
+                  AND (t.expires_at IS NULL OR t.expires_at > now())
+                """, tokenHash);
+    }
+
+    public void touchAccessToken(long tokenId) {
+        db.update("UPDATE access_token SET last_used_at = now() WHERE id = ?", tokenId);
+    }
+
+    public Long findServiceAccountIdByToken(long tokenId) {
+        var rows = db.queryForList("SELECT service_account_id FROM access_token WHERE id=?", Long.class, tokenId);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    public int countDatasetAclDeny(long datasetId, String subjectType, long subjectId, List<String> perms) {
+        String placeholders = String.join(",", Collections.nCopies(perms.size(), "?"));
+        List<Object> args = new ArrayList<>();
+        args.add(datasetId);
+        args.add(subjectType);
+        args.add(subjectId);
+        args.addAll(perms);
+        Integer n = db.queryForObject(
+                "SELECT count(*) FROM dataset_acl WHERE dataset_id=? AND subject_type=? AND subject_id=? "
+                        + "AND effect='DENY' AND subscription_status='ACTIVE' "
+                        + "AND (expires_at IS NULL OR expires_at > now()) "
+                        + "AND permission IN (" + placeholders + ")",
+                Integer.class, args.toArray());
+        return n == null ? 0 : n;
     }
 
     public void pauseUserActiveTransfers(long userId, Long workspaceId, String reason) {

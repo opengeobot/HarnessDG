@@ -81,6 +81,7 @@ public class AiQueryService {
         if (!datasets.canSeeDrafts(roles) && !roles.contains("reader")) {
             throw new ApiError(403, "FORBIDDEN", "当前角色无权读取业务数据集");
         }
+        auth.assertDatasetAcl(actor, wid, did, "QUERY");
         boolean showWorking = datasets.canSeeDrafts(roles);
         if (revId != null) {
             return repo.findVisibleRevisionById(wid, did, revId, showWorking);

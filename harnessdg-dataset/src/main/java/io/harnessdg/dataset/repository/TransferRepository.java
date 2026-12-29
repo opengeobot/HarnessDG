@@ -326,16 +326,27 @@ public class TransferRepository {
                 """, revisionId);
     }
 
+    public void insertContribTask(UUID tid, String code, long wid, long did, long rid, long actorTokenId,
+                                  String actorLabel, String mode, long expectedGen, String note, Timestamp expiresAt) {
+        db.update("""
+                INSERT INTO upload_task(
+                    id, code, workspace_id, dataset_id, revision_id, created_by, actor_token_id, actor_label,
+                    client_type, mode, strategy, state, expected_generation, spec_digest, manifest_digest,
+                    payload_hash, policy_json, note, expires_at
+                ) VALUES (?,?,?,?,?,NULL,?,?,'CONTRIB',?,'direct','TRANSFERRING',?,'','','','{}'::jsonb,?,?)
+                """, tid, code, wid, did, rid, actorTokenId, actorLabel, mode, expectedGen, note, expiresAt);
+    }
+
     public List<Map<String, Object>> listTasks(long wid, boolean all, long userId) {
         return db.queryForList("""
                 SELECT t.*, d.slug AS dataset_slug, r.number AS revision_number,
-                       u.display_name AS creator_name,
+                       coalesce(u.display_name, nullif(t.actor_label, ''), '外部投稿') AS creator_name,
                        (SELECT count(*) FROM transfer_object o WHERE o.task_id=t.id) AS object_count,
                        (SELECT count(*) FROM transfer_object o WHERE o.task_id=t.id AND o.state IN ('COMPLETE','VERIFIED')) AS objects_done
                 FROM upload_task t
                 JOIN dataset d ON d.id = t.dataset_id
                 JOIN revision r ON r.id = t.revision_id
-                JOIN app_user u ON u.id = t.created_by
+                LEFT JOIN app_user u ON u.id = t.created_by
                 WHERE t.workspace_id = ? AND (? OR t.created_by = ?)
                 ORDER BY t.created_at DESC LIMIT 100
                 """, wid, all, userId);
@@ -352,13 +363,13 @@ public class TransferRepository {
     public List<Map<String, Object>> listTasksPaged(long wid, boolean all, long userId, int limit, int offset) {
         return db.queryForList("""
                 SELECT t.*, d.slug AS dataset_slug, r.number AS revision_number,
-                       u.display_name AS creator_name,
+                       coalesce(u.display_name, nullif(t.actor_label, ''), '外部投稿') AS creator_name,
                        (SELECT count(*) FROM transfer_object o WHERE o.task_id=t.id) AS object_count,
                        (SELECT count(*) FROM transfer_object o WHERE o.task_id=t.id AND o.state IN ('COMPLETE','VERIFIED')) AS objects_done
                 FROM upload_task t
                 JOIN dataset d ON d.id = t.dataset_id
                 JOIN revision r ON r.id = t.revision_id
-                JOIN app_user u ON u.id = t.created_by
+                LEFT JOIN app_user u ON u.id = t.created_by
                 WHERE t.workspace_id = ? AND (? OR t.created_by = ?)
                 ORDER BY t.created_at DESC LIMIT ? OFFSET ?
                 """, wid, all, userId, limit, offset);
@@ -366,11 +377,12 @@ public class TransferRepository {
 
     public Map<String, Object> findTaskDetail(UUID tid, long wid) {
         return db.queryForMap("""
-                SELECT t.*, d.slug AS dataset_slug, r.number AS revision_number, u.display_name AS creator_name
+                SELECT t.*, d.slug AS dataset_slug, r.number AS revision_number,
+                       coalesce(u.display_name, nullif(t.actor_label, ''), '外部投稿') AS creator_name
                 FROM upload_task t
                 JOIN dataset d ON d.id = t.dataset_id
                 JOIN revision r ON r.id = t.revision_id
-                JOIN app_user u ON u.id = t.created_by
+                LEFT JOIN app_user u ON u.id = t.created_by
                 WHERE t.id=? AND t.workspace_id=?
                 """, tid, wid);
     }

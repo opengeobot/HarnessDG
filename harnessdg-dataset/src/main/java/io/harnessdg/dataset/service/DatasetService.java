@@ -219,6 +219,7 @@ public class DatasetService {
         if (!canSeeDrafts(roles) && !roles.contains("reader")) {
             throw new ApiError(403, "FORBIDDEN", "当前角色无权查看业务数据集");
         }
+        auth.assertDatasetAcl(actor, wid, did, "READ");
         boolean showWorking = canSeeDrafts(roles);
         var ds = repo.findDataset(did, wid);
         if ((boolean) ds.get("archived") && !showWorking) {
@@ -237,6 +238,7 @@ public class DatasetService {
         if (!canSeeDrafts(roles) && !roles.contains("reader")) {
             throw new ApiError(403, "FORBIDDEN", "当前角色无权查看业务数据集");
         }
+        auth.assertDatasetAcl(actor, wid, did, "READ");
         boolean showWorking = canSeeDrafts(roles);
         var card = repo.findCatalogRevision(rid, did, wid, showWorking);
         var versions = repo.listBriefVersions(did, wid, showWorking);
@@ -261,6 +263,7 @@ public class DatasetService {
     public Map<String, Object> getManifest(Principal actor, long wid, long did, long rid,
                                            String subset, String split, String path, boolean includeRelated) {
         Set<String> roles = auth.requireWorkspaceMember(actor, wid);
+        auth.assertDatasetAcl(actor, wid, did, "READ");
         var rev = repo.findRevisionManifestMeta(rid, did, wid, canSeeDrafts(roles));
         var files = listManifest(rid, subset, split, path);
         List<Map<String, Object>> related = List.of();
@@ -713,6 +716,7 @@ public class DatasetService {
         if (!canSeeDrafts(roles) && !roles.contains("reader")) {
             throw new ApiError(403, "FORBIDDEN", "当前角色无权读取业务文件内容");
         }
+        auth.assertDatasetAcl(principal, wid, did, "DOWNLOAD");
         return repo.findVisibleAsset(wid, did, rid, assetId, canSeeDrafts(roles));
     }
 

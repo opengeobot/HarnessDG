@@ -53,9 +53,31 @@ public class RbacInterceptor implements HandlerInterceptor, WebMvcConfigurer {
         String authHeader = req.getHeader("Authorization");
         if (authHeader != null && authHeader.startsWith("Bearer ")) {
             String token = authHeader.substring(7).strip();
-            var sdk = auth.resolveOAuthAccess(token);
-            if (sdk.isPresent()) {
-                req.setAttribute(Principal.ATTR, sdk.get());
+            var resolved = AuthService.isAccessTokenFormat(token)
+                    ? auth.resolveAccessToken(token)
+                    : auth.resolveOAuthAccess(token);
+            if (resolved.isPresent()) {
+                Principal p = resolved.get();
+                if ("SHARE".equals(p.actorType())) {
+                    if (!uri.startsWith("/api/v3/shares/")) {
+                        throw new ApiError(403, "SCOPE_DENIED", "分享令牌仅限访问 /api/v3/shares/ 接口");
+                    }
+                    // Support dual-auth LOGIN_REQUIRED via session cookie or X-User-Authorization header
+                    Principal userPrincipal = resolveSecondaryUser(req);
+                    if (userPrincipal != null) {
+                        p = new Principal(
+                                userPrincipal.userId(), userPrincipal.username(), userPrincipal.displayName(),
+                                false, "SHARE", p.sessionOrTokenId(), "", p.tokenWorkspaceId(),
+                                p.scopes(), "SHARE", p.actorTokenId(), p.boundDatasetId(),
+                                p.boundShareViewId(), p.boundBranchId()
+                        );
+                    }
+                } else if ("CONTRIB".equals(p.actorType())) {
+                    if (!uri.startsWith("/api/v3/contrib/")) {
+                        throw new ApiError(403, "SCOPE_DENIED", "投稿令牌仅限访问 /api/v3/contrib/ 接口");
+                    }
+                }
+                req.setAttribute(Principal.ATTR, p);
                 return true;
             }
             throw new ApiError(401, "UNAUTHORIZED", "客户端访问凭据无效或已过期，请重新登录");
@@ -77,6 +99,27 @@ public class RbacInterceptor implements HandlerInterceptor, WebMvcConfigurer {
             }
         }
         throw new ApiError(401, "UNAUTHORIZED", "请先登录后再访问");
+    }
+
+    private Principal resolveSecondaryUser(HttpServletRequest req) {
+        String userAuth = req.getHeader("X-User-Authorization");
+        if (userAuth != null && userAuth.startsWith("Bearer ")) {
+            String raw = userAuth.substring(7).strip();
+            var opt = AuthService.isAccessTokenFormat(raw)
+                    ? auth.resolveAccessToken(raw)
+                    : auth.resolveOAuthAccess(raw);
+            if (opt.isPresent() && opt.get().userId() > 0) {
+                return opt.get();
+            }
+        }
+        String sessionCookie = readCookie(req, AuthService.SESSION_COOKIE);
+        if (sessionCookie != null) {
+            var web = auth.resolveSession(sessionCookie);
+            if (web.isPresent() && web.get().userId() > 0) {
+                return web.get();
+            }
+        }
+        return null;
     }
 
     public static String readCookie(HttpServletRequest req, String name) {

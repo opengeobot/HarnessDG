@@ -34,7 +34,7 @@ public class AuditService {
                        UUID taskId, String outcome, String detail, Map<String, Object> meta) {
         recordRaw(
                 workspaceId, datasetId, revisionId,
-                actor == null ? null : actor.userId(),
+                (actor == null || actor.userId() <= 0) ? null : actor.userId(),
                 actor == null ? "anonymous" : actor.username(),
                 actor == null ? "WEB" : actor.clientType(),
                 action, resourceType, resourceId == null ? "" : resourceId,
