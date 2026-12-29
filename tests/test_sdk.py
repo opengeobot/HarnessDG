@@ -127,6 +127,86 @@ class SdkTest(unittest.TestCase):
                 self.assertEqual(cm.exception.code, 0, f"failed argv={argv}")
                 fp.assert_called_with("default")
 
+    def test_export_skill_unpacks_tuple_and_returns_utf8(self):
+        from harnessdg_sdk.client import Client
+        c = Client("http://127.0.0.1:1", workspace_id=1)
+        c.request_raw = lambda method, path, **kw: (200, "# SKILL\n中文".encode("utf-8"), {})
+        self.assertEqual(c.export_skill(7), "# SKILL\n中文")
+
+    def test_stream_download_handles_206_200_416_and_retry_503(self):
+        import io
+        from unittest.mock import patch
+        from urllib import error
+        from harnessdg_sdk.client import Client
+
+        payload = b"0123456789abcdef" * 10
+        sha = hashlib.sha256(payload).hexdigest()
+
+        class FakeResp:
+            def __init__(self, status, data, headers=None):
+                self.status = status
+                self._buf = io.BytesIO(data)
+                self.headers = headers or {}
+            def read(self, n=-1):
+                return self._buf.read(n)
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        c = Client("http://127.0.0.1:1", workspace_id=1)
+        with TemporaryDirectory() as tmp:
+            # 206 resume from byte 10 after transient 503
+            part = Path(tmp) / "f.bin.part"
+            part.write_bytes(payload[:10])
+            calls = {"n": 0}
+            def fake_urlopen_206(req, timeout=60):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise error.HTTPError(req.full_url, 503, "busy", {}, io.BytesIO(b""))
+                return FakeResp(206, payload[10:], {"Content-Range": f"bytes 10-{len(payload)-1}/{len(payload)}"})
+            with patch("harnessdg_sdk.client.request.urlopen", side_effect=fake_urlopen_206), \
+                 patch("harnessdg_sdk.client.time.sleep"):
+                c.stream_download_to_file("/f", part, len(payload), sha, resume=True)
+            self.assertEqual(part.read_bytes(), payload)
+
+            # 416 resets bad .part and redownloads 200
+            part2 = Path(tmp) / "g.bin.part"
+            part2.write_bytes(b"corrupt-short")
+            calls2 = {"n": 0}
+            def fake_urlopen_416(req, timeout=60):
+                calls2["n"] += 1
+                if calls2["n"] == 1:
+                    raise error.HTTPError(req.full_url, 416, "range", {}, io.BytesIO(b""))
+                return FakeResp(200, payload, {})
+            with patch("harnessdg_sdk.client.request.urlopen", side_effect=fake_urlopen_416):
+                c.stream_download_to_file("/g", part2, len(payload), sha, resume=True)
+            self.assertEqual(part2.read_bytes(), payload)
+
+    def test_download_disambiguates_same_path_across_splits(self):
+        from harnessdg_sdk.client import Client, SnapshotRef
+        d1 = b"train-bytes"
+        d2 = b"val-bytes"
+        c = Client("http://127.0.0.1:1", workspace_id=1)
+        snap = SnapshotRef(c, 1, 10, 1)
+        snap.manifest = lambda **kw: {
+            "revision": {"manifest_digest": "m", "spec_digest": "s"},
+            "files": [
+                {"id": "a1", "path": "data.csv", "subset": "default", "split": "train", "bytes": len(d1), "sha256": hashlib.sha256(d1).hexdigest()},
+                {"id": "a2", "path": "data.csv", "subset": "default", "split": "validation", "bytes": len(d2), "sha256": hashlib.sha256(d2).hexdigest()},
+            ],
+        }
+        def fake_stream(path, tmp_part, exp_bytes, exp_sha, resume=True):
+            tmp_part.write_bytes(d1 if "a1" in path else d2)
+        c.stream_download_to_file = fake_stream
+        c.json = lambda *a, **kw: {}
+        with TemporaryDirectory() as tmp:
+            res = snap.download(tmp)
+            self.assertEqual(res["downloaded"], 2)
+            self.assertEqual((Path(tmp) / "default/train/data.csv").read_bytes(), d1)
+            self.assertEqual((Path(tmp) / "default/validation/data.csv").read_bytes(), d2)
+            self.assertTrue(verify_receipt_dir(tmp)["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

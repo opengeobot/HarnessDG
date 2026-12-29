@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
 import os
+import random
+import re
 import secrets
 import tempfile
 import time
@@ -111,6 +114,7 @@ class Client:
         body: Optional[bytes | dict] = None,
         headers: Optional[Dict[str, str]] = None,
         allow_refresh: bool = True,
+        max_retries: int = 0,
     ) -> tuple[int, bytes, dict]:
         url = self.server + path
         hdrs = dict(headers or {})
@@ -122,26 +126,132 @@ class Client:
             hdrs.setdefault("Content-Type", "application/json")
         else:
             data = body
-        req = request.Request(url, data=data, headers=hdrs, method=method)
-        try:
-            with request.urlopen(req, timeout=self.timeout) as resp:
-                return resp.status, resp.read(), dict(resp.headers.items())
-        except error.HTTPError as exc:
-            raw = exc.read()
-            if exc.code == 401 and allow_refresh and self.refresh_token and "/oauth/" not in path:
-                if self.try_refresh():
-                    return self.request_raw(method, path, body=body, headers=headers, allow_refresh=False)
+
+        idempotent = method.upper() in ("GET", "HEAD", "OPTIONS") or max_retries > 0
+        retries = max_retries if idempotent else 0
+        attempt = 0
+        while True:
+            req = request.Request(url, data=data, headers=hdrs, method=method)
             try:
-                err = json.loads(raw.decode("utf-8"))
-            except Exception:
-                err = {"code": "HTTP_ERROR", "message": raw.decode("utf-8", errors="replace")[:300]}
-            raise ApiException(
-                exc.code,
-                str(err.get("code", "HTTP_ERROR")),
-                str(err.get("message", f"HTTP {exc.code}")),
-                str(err.get("request_id", "")),
-                bool(err.get("retryable", False)),
-            ) from None
+                with request.urlopen(req, timeout=self.timeout) as resp:
+                    return resp.status, resp.read(), dict(resp.headers.items())
+            except error.HTTPError as exc:
+                raw = exc.read()
+                if exc.code == 401 and allow_refresh and self.refresh_token and "/oauth/" not in path:
+                    if self.try_refresh():
+                        return self.request_raw(method, path, body=body, headers=headers,
+                                                allow_refresh=False, max_retries=retries)
+                if exc.code in (429, 502, 503, 504) and attempt < retries:
+                    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                    delay = float(retry_after) if retry_after and retry_after.replace(".", "", 1).isdigit() else (0.25 * (2 ** attempt) + random.uniform(0, 0.15))
+                    time.sleep(min(delay, 10.0))
+                    attempt += 1
+                    continue
+                try:
+                    err = json.loads(raw.decode("utf-8"))
+                except Exception:
+                    err = {"code": "HTTP_ERROR", "message": raw.decode("utf-8", errors="replace")[:300]}
+                raise ApiException(
+                    exc.code,
+                    str(err.get("code", "HTTP_ERROR")),
+                    str(err.get("message", f"HTTP {exc.code}")),
+                    str(err.get("request_id", "")),
+                    bool(err.get("retryable", False)),
+                ) from None
+            except (error.URLError, TimeoutError, ConnectionError) as exc:
+                if attempt < retries:
+                    delay = 0.25 * (2 ** attempt) + random.uniform(0, 0.15)
+                    time.sleep(min(delay, 10.0))
+                    attempt += 1
+                    continue
+                raise ApiException(503, "NETWORK_ERROR", f"网络请求失败：{exc}", retryable=True) from None
+
+    def stream_download_to_file(
+        self,
+        path: str,
+        tmp_part: Path,
+        expected_bytes: int,
+        expected_sha256: str,
+        resume: bool = True,
+        max_retries: int = 5,
+        chunk_size: int = 1024 * 1024,
+    ) -> None:
+        exp_sha = expected_sha256.strip().lower()
+        attempt = 0
+        while True:
+            start = tmp_part.stat().st_size if (resume and tmp_part.is_file()) else 0
+            if start > expected_bytes:
+                tmp_part.unlink(missing_ok=True)
+                start = 0
+            if start == expected_bytes and expected_bytes > 0:
+                if sha256_file(tmp_part).lower() == exp_sha:
+                    return
+                tmp_part.unlink(missing_ok=True)
+                start = 0
+
+            hdrs: Dict[str, str] = {}
+            if self.access_token:
+                hdrs["Authorization"] = f"Bearer {self.access_token}"
+            if start > 0 and start < expected_bytes:
+                hdrs["Range"] = f"bytes={start}-"
+
+            req = request.Request(self.server + path, headers=hdrs, method="GET")
+            try:
+                with request.urlopen(req, timeout=self.timeout) as resp:
+                    status = resp.status
+                    mode = "wb"
+                    if status == 206 and start > 0:
+                        cr = resp.headers.get("Content-Range", "")
+                        m = re.match(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", cr)
+                        if not m or int(m.group(1)) != start:
+                            raise ApiException(409, "RANGE_MISMATCH", f"服务端返回的 Range 起点不匹配：{cr}")
+                        if m.group(3) != "*" and int(m.group(3)) != expected_bytes:
+                            raise ApiException(409, "VERSION_CHANGED", "远端文件长度已变化，停止续传")
+                        mode = "ab"
+                    elif status == 200:
+                        mode = "wb"
+                    else:
+                        raise ApiException(status, "UNEXPECTED_STATUS", f"下载返回异常状态：{status}")
+
+                    with tmp_part.open(mode) as fp:
+                        while True:
+                            buf = resp.read(chunk_size)
+                            if not buf:
+                                break
+                            fp.write(buf)
+                break
+            except error.HTTPError as exc:
+                if exc.code == 416 and start > 0:
+                    tmp_part.unlink(missing_ok=True)
+                    if attempt < max_retries:
+                        attempt += 1
+                        continue
+                if exc.code == 401 and self.refresh_token and self.try_refresh():
+                    attempt += 1
+                    continue
+                if exc.code in (429, 502, 503, 504) and attempt < max_retries:
+                    delay = 0.25 * (2 ** attempt) + random.uniform(0, 0.15)
+                    time.sleep(min(delay, 10.0))
+                    attempt += 1
+                    continue
+                raw = exc.read()
+                try:
+                    err = json.loads(raw.decode("utf-8"))
+                except Exception:
+                    err = {"code": "HTTP_ERROR", "message": raw.decode("utf-8", errors="replace")[:300]}
+                raise ApiException(exc.code, str(err.get("code", "HTTP_ERROR")),
+                                   str(err.get("message", f"HTTP {exc.code}")),
+                                   str(err.get("request_id", "")), bool(err.get("retryable", False))) from None
+            except (error.URLError, TimeoutError, ConnectionError) as exc:
+                if attempt < max_retries:
+                    delay = 0.25 * (2 ** attempt) + random.uniform(0, 0.15)
+                    time.sleep(min(delay, 10.0))
+                    attempt += 1
+                    continue
+                raise ApiException(503, "NETWORK_ERROR", f"下载中断：{exc}", retryable=True) from None
+
+        if tmp_part.stat().st_size != expected_bytes or sha256_file(tmp_part).lower() != exp_sha:
+            raise ApiException(422, "DOWNLOAD_CORRUPTED", f"下载文件校验失败：{tmp_part.name}")
 
     def json(self, method: str, path: str, body: Optional[dict] = None, headers: Optional[Dict[str, str]] = None):
         _, raw, _ = self.request_raw(method, path, body=body, headers=headers)
@@ -425,7 +535,7 @@ class Client:
         return self.json("POST", self._ws(f"/ai/skills/{skill_id}/clone"), payload or {})
 
     def export_skill(self, skill_id: int) -> str:
-        raw = self.request_raw("GET", self._ws(f"/ai/skills/{skill_id}/export"))
+        _, raw, _ = self.request_raw("GET", self._ws(f"/ai/skills/{skill_id}/export"))
         return raw.decode("utf-8")
 
     def dataset(self, slug_or_id: str | int) -> "DatasetRef":
@@ -555,6 +665,26 @@ class DraftRef:
             raise ApiException(409, "PREFLIGHT_CONFLICT", f"服务端预检发现 {pre['conflicts']} 处冲突")
 
         obj_by_idx = {o["object_index"]: o for o in pre["objects"]}
+        max_conc = max(1, min(4, int((pre.get("policy") or {}).get("max_concurrency", 4))))
+
+        def _upload_one_part(po_local: Path, oid: str, pnum: int, offset: int, length: int) -> None:
+            with po_local.open("rb") as fp:
+                fp.seek(offset)
+                chunk = fp.read(length)
+            csha = hashlib.sha256(chunk).hexdigest()
+            self.client.request_raw(
+                "PUT",
+                self.client._ws(f"/transfers/{tid}/objects/{oid}/parts/{pnum}"),
+                body=chunk,
+                headers={
+                    "Content-Type": "application/octet-stream",
+                    "X-Part-Offset": str(offset),
+                    "X-Part-Length": str(length),
+                    "X-Part-Sha256": csha,
+                },
+                max_retries=5,
+            )
+
         for po in plan.objects:
             so = obj_by_idx[po.object_index]
             oid = so["id"]
@@ -563,26 +693,22 @@ class DraftRef:
                 parts_info = self.client.json("GET", self.client._ws(f"/transfers/{tid}/objects/{oid}/parts"))
                 confirmed = {p["part_number"] for p in parts_info["confirmed_parts"]}
             assert po.local_file is not None
-            with po.local_file.open("rb") as f:
-                for pnum in range(1, po.part_count + 1):
-                    offset = (pnum - 1) * po.part_size
-                    length = min(po.part_size, po.total_bytes - offset)
-                    if pnum in confirmed:
-                        continue
-                    f.seek(offset)
-                    chunk = f.read(length)
-                    csha = hashlib.sha256(chunk).hexdigest()
-                    self.client.request_raw(
-                        "PUT",
-                        self.client._ws(f"/transfers/{tid}/objects/{oid}/parts/{pnum}"),
-                        body=chunk,
-                        headers={
-                            "Content-Type": "application/octet-stream",
-                            "X-Part-Offset": str(offset),
-                            "X-Part-Length": str(length),
-                            "X-Part-Sha256": csha,
-                        },
-                    )
+            pending = []
+            for pnum in range(1, po.part_count + 1):
+                if pnum in confirmed:
+                    continue
+                offset = (pnum - 1) * po.part_size
+                length = min(po.part_size, po.total_bytes - offset)
+                pending.append((pnum, offset, length))
+            if max_conc == 1 or len(pending) <= 1:
+                for pnum, offset, length in pending:
+                    _upload_one_part(po.local_file, oid, pnum, offset, length)
+            else:
+                with ThreadPoolExecutor(max_workers=max_conc) as pool:
+                    futs = [pool.submit(_upload_one_part, po.local_file, oid, pnum, offset, length)
+                            for pnum, offset, length in pending]
+                    for fut in as_completed(futs):
+                        fut.result()
             self.client.json("POST", self.client._ws(f"/transfers/{tid}/objects/{oid}/complete"))
 
         self.client.json("POST", self.client._ws(f"/transfers/{tid}/complete"))
@@ -645,39 +771,42 @@ class SnapshotRef:
                 if r["id"] not in seen_ids:
                     all_files.append(r)
 
+        # Detect same relative path appearing across different (subset, split)
+        path_counts: Dict[str, int] = {}
+        for f in all_files:
+            path_counts[f["path"]] = path_counts.get(f["path"], 0) + 1
+
         downloaded = skipped = 0
         receipt_files = []
         for f in all_files:
             rel = f["path"]
-            dest = root / rel
+            if path_counts.get(rel, 0) > 1:
+                local_rel = f"{f.get('subset', 'default')}/{f.get('split', 'other')}/{rel}"
+            else:
+                local_rel = rel
+            dest = root / local_rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             exp_sha = f["sha256"].strip().lower()
             exp_bytes = int(f["bytes"])
             if dest.is_file():
                 if dest.stat().st_size == exp_bytes and sha256_file(dest).lower() == exp_sha:
                     skipped += 1
-                    receipt_files.append({"path": rel, "bytes": exp_bytes, "sha256": exp_sha, "asset_id": f["id"]})
+                    rec_item = {"path": local_rel, "remote_path": rel, "bytes": exp_bytes, "sha256": exp_sha, "asset_id": f["id"]}
+                    receipt_files.append(rec_item)
                     continue
-                raise ApiException(409, "LOCAL_FILE_CONFLICT", f"本地文件已存在且摘要不同：{rel}")
+                raise ApiException(409, "LOCAL_FILE_CONFLICT", f"本地文件已存在且摘要不同：{local_rel}")
 
             tmp_part = dest.with_suffix(dest.suffix + ".part")
-            start = tmp_part.stat().st_size if (resume and tmp_part.is_file()) else 0
-            headers = {"Range": f"bytes={start}-"} if start > 0 and start < exp_bytes else {}
-            status, chunk, _ = self.client.request_raw(
-                "GET",
+            self.client.stream_download_to_file(
                 self.client._ws(f"/datasets/{self.dataset_id}/revisions/{self.revision_id}/files/{f['id']}/content"),
-                headers=headers,
+                tmp_part,
+                exp_bytes,
+                exp_sha,
+                resume=resume,
             )
-            if status == 206 and start > 0:
-                with tmp_part.open("ab") as fp:
-                    fp.write(chunk)
-            else:
-                tmp_part.write_bytes(chunk)
-            if tmp_part.stat().st_size != exp_bytes or sha256_file(tmp_part).lower() != exp_sha:
-                raise ApiException(422, "DOWNLOAD_CORRUPTED", f"下载文件校验失败：{rel}")
             tmp_part.replace(dest)
             downloaded += 1
-            receipt_files.append({"path": rel, "bytes": exp_bytes, "sha256": exp_sha, "asset_id": f["id"]})
+            receipt_files.append({"path": local_rel, "remote_path": rel, "bytes": exp_bytes, "sha256": exp_sha, "asset_id": f["id"]})
 
         receipt = {
             "server": self.client.server,
