@@ -144,6 +144,27 @@ class MultimodalEtlTest {
     }
 
     @Test
+    void llmAiAgentRequestsSufficientMaxTokensAndAppliesPlan() {
+        var llm = mock(LlmService.class);
+        when(llm.isConfigured()).thenReturn(true);
+        when(llm.chat(anyString(), anyString(), anyDouble(), intThat(mt -> mt >= 2000)))
+                .thenReturn(new LlmService.LlmReply(
+                        "{\"plan_summary\":\"测试融合\",\"column_mappings\":{\"patient_id\":\"subject_id\"},\"trim_whitespace\":true,\"drop_empty_rows\":true,\"normalize_key_case\":\"upper\",\"conflict_strategy\":\"latest_non_null\",\"quality_notes\":\"ok\"}",
+                        "deepseek-test", 120L));
+        var provider = new io.harnessdg.ai.provider.LlmAiAgentProvider(llm, new ObjectMapper());
+        var src = new io.harnessdg.ai.spi.AiGovernanceProvider.SourceSlice(
+                1L, "ds/a", "A", 1L, 1, List.of(Map.of("patient_id", " s01 ", "age", "30")));
+        var ctx = new io.harnessdg.ai.spi.AiGovernanceProvider.GovernanceContext(
+                UUID.randomUUID(), "G-LLM1", "MASTER_DATA", "LLM测试", "subject", "subject_id",
+                Map.of(), List.of(src), "融合", Map.of(), Map.of());
+        var res = provider.execute(ctx);
+        assertEquals(true, res.summary().get("llm_used"));
+        assertEquals("deepseek-test", res.summary().get("model"));
+        assertEquals(1, ((Number) res.summary().get("output_rows")).intValue());
+        verify(llm).chat(anyString(), contains("不要输出同名恒等映射"), anyDouble(), intThat(mt -> mt >= 2000));
+    }
+
+    @Test
     void plannerFallbackGeneratesValidStepsAndMdmMergeWorks() {
         var planner = new EtlPipelinePlanner(new LlmService("", "", "deepseek", 30, new ObjectMapper()), new ObjectMapper());
         Map<String, Object> inspection = Map.of(

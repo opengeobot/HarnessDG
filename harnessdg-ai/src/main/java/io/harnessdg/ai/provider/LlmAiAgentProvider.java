@@ -132,7 +132,7 @@ public class LlmAiAgentProvider implements AiGovernanceProvider {
                 usr.append("源数据集摘要：").append(mapper.writeValueAsString(sourceSummaries)).append("\n");
                 usr.append("""
 
-                        请输出如下 JSON：
+                        请输出如下 JSON（column_mappings 仅列出需要重命名的列，不要输出同名恒等映射如 "age":"age"）：
                         {
                           "plan_summary": "中文简要治理方案说明",
                           "column_mappings": {"原始列名": "标准目标列名"},
@@ -144,7 +144,7 @@ public class LlmAiAgentProvider implements AiGovernanceProvider {
                           "quality_notes": "数据质量风险与建议（中文）"
                         }
                         """);
-                var reply = llm.chat(sys, usr.toString(), 0.15, 1000);
+                var reply = llm.chat(sys, usr.toString(), 0.15, 2400);
                 llmModel = reply.resolvedModel();
                 String jsonStr = LlmService.extractJsonObject(reply.content());
                 if (!jsonStr.isEmpty()) {

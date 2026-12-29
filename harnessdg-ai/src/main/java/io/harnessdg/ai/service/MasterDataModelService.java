@@ -408,7 +408,7 @@ public class MasterDataModelService implements WorkspaceSeedContributor {
                         要求：必须包含主键字段 %s 且 is_key=true, required=true；给出 6 到 10 个实用字段。
                         """.formatted(model.get("name"), model.get("code"), domain, keyField,
                         model.get("description"), hint.isEmpty() ? "无" : hint, keyField);
-                var reply = llm.chat(sys, usr, 0.2, 1400);
+                var reply = llm.chat(sys, usr, 0.2, 2200);
                 String jsonStr = LlmService.extractJsonObject(reply.content());
                 if (!jsonStr.isEmpty()) {
                     Map<String, Object> parsed = mapper.readValue(jsonStr, new TypeReference<>() {});

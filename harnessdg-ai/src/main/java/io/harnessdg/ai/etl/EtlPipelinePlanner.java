@@ -110,7 +110,7 @@ public class EtlPipelinePlanner {
                     }
                     """);
 
-            var reply = llm.chat(sys, usr.toString(), 0.15, 1400);
+            var reply = llm.chat(sys, usr.toString(), 0.15, 2200);
             String jsonStr = LlmService.extractJsonObject(reply.content());
             if (!jsonStr.isEmpty()) {
                 Map<String, Object> parsed = mapper.readValue(jsonStr, new TypeReference<>() {});
