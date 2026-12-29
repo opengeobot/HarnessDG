@@ -5,8 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.harnessdg.ai.repository.AiGovernanceRepository;
 import io.harnessdg.ai.spi.AiGovernanceProvider.SourceAsset;
 import io.harnessdg.common.service.StorageService;
+import io.harnessdg.common.service.TextDecoding;
 import io.harnessdg.common.service.WorkerRunner;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -101,8 +101,7 @@ public class MultimodalExtractor {
                     try {
                         Path p = store.resolveVerified(storageKey, sha);
                         byte[] raw = Files.readAllBytes(p);
-                        int take = (int) Math.min(raw.length, MAX_TEXT_READ_BYTES);
-                        content = new String(raw, 0, take, StandardCharsets.UTF_8);
+                        content = TextDecoding.decodeUtf8OrGb18030(raw, (int) Math.min(raw.length, MAX_TEXT_READ_BYTES));
                     } catch (Exception ignored) {}
                     var rec = new LinkedHashMap<String, Object>();
                     rec.put("_modality", "text");

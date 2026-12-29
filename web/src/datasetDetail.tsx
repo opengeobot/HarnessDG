@@ -84,7 +84,13 @@ function PreviewModal({
               if (end - i < need) end = i
             }
           }
-          if (active) setMedia(new TextDecoder('utf-8').decode(bytes.subarray(0, end)))
+          let decoded = ''
+          try {
+            decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, end))
+          } catch {
+            decoded = new TextDecoder('gb18030').decode(bytes.subarray(0, end))
+          }
+          if (active) setMedia(decoded.replace(/^\uFEFF/, ''))
         } else {
           const ext = file.path.split('.').pop()?.toLowerCase() || ''
           const mime = file.kind + '/' + (ext === 'jpg' ? 'jpeg' : ext === 'mp3' ? 'mpeg' : ext)

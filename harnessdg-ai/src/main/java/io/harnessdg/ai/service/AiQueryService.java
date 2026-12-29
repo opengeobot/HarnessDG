@@ -9,10 +9,10 @@ import io.harnessdg.common.model.Principal;
 import io.harnessdg.common.service.AuditService;
 import io.harnessdg.common.service.LlmService;
 import io.harnessdg.common.service.StorageService;
+import io.harnessdg.common.service.TextDecoding;
 import io.harnessdg.dataset.service.DatasetService;
 import io.harnessdg.dictionary.service.DictionaryService;
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -336,7 +336,7 @@ public class AiQueryService {
             try {
                 Path p = store.resolveVerified((String) ta.get("storage_key"), ((String) ta.get("sha256")).strip());
                 byte[] bytes = Files.readAllBytes(p);
-                String text = new String(bytes, 0, Math.min(bytes.length, 1500), StandardCharsets.UTF_8);
+                String text = TextDecoding.decodeUtf8OrGb18030(bytes, Math.min(bytes.length, 1500));
                 textSnippets.add("文件 `" + ta.get("path") + "` 摘要:\n" + text);
             } catch (Exception ignored) {}
         }
