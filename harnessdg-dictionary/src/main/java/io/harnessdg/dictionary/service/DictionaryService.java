@@ -54,7 +54,11 @@ public class DictionaryService implements WorkspaceSeedContributor {
             String label = item.label() == null ? "" : item.label().strip();
             String parent = item.parentCode() == null ? "" : item.parentCode().strip();
             String status = item.status() == null || item.status().isBlank() ? "ACTIVE" : item.status().strip().toUpperCase(Locale.ROOT);
-            if (!code.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")) {
+            boolean isExistingPublished = protectedPublishedCodes != null && protectedPublishedCodes.contains(code);
+            boolean validCode = isExistingPublished
+                    ? !code.isEmpty() && code.length() <= 64 && code.chars().noneMatch(c -> Character.isISOControl(c) || Character.isWhitespace(c))
+                    : code.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}");
+            if (!validCode) {
                 errors.add(new ValidationError(line, "code", code, "代码格式无效（字母/数字开头，允许 _ . -，最长 64）"));
             }
             if (label.isEmpty() || label.length() > 100) {

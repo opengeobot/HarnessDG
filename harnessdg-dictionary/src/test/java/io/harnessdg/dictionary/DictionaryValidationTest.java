@@ -57,4 +57,16 @@ class DictionaryValidationTest {
         assertEquals("水面,湖泊", rows.get(0).aliases());
         assertEquals(10, rows.get(0).sortOrder());
     }
+
+    @Test
+    void allowsExistingPublishedChineseCodeWhileConstrainingNewCodes() {
+        var items = List.of(
+                new DictionaryService.ItemRow("表格", "表格", "", "", 10, "ACTIVE", ""),
+                new DictionaryService.ItemRow("SPECTRAL_3D", "三维光谱", "", "", 20, "ACTIVE", ""),
+                new DictionaryService.ItemRow("非法新码", "不允许", "", "", 30, "ACTIVE", "")
+        );
+        var errs = DictionaryService.validateItems("FLAT", items, Set.of("表格"));
+        assertEquals(1, errs.size(), "expected only the new non-ASCII code to fail: " + errs);
+        assertEquals("非法新码", errs.get(0).code());
+    }
 }
