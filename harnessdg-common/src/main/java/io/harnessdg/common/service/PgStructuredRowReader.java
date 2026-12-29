@@ -9,10 +9,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 /**
- * Default PostgreSQL data_row implementation of StructuredRowReader (Phase 1 compatibility baseline).
- * Phase 2 upgrades this to hybrid PG + DuckDB/Parquet single-snapshot routing.
+ * Legacy PostgreSQL-only data_row reader (kept for fallback/comparison testing).
+ * Active primary bean is {@link HybridStructuredRowReader}.
  */
-@Component
+@Component("pgStructuredRowReader")
 public class PgStructuredRowReader implements StructuredRowReader {
     private final JdbcTemplate db;
     private final ObjectMapper mapper;
@@ -86,6 +86,36 @@ public class PgStructuredRowReader implements StructuredRowReader {
                 ORDER BY m.id, dr.ordinal
                 LIMIT ?
                 """, String.class, revisionId, safe);
+    }
+
+    @Override
+    public List<FieldRow> findFieldRowsForValidation(long revisionId, String fieldCode) {
+        var rows = db.queryForList("""
+                SELECT m.path, dr.ordinal, dr.payload->>? AS val
+                FROM data_row dr JOIN manifest_entry m ON m.asset_id = dr.asset_id
+                WHERE m.revision_id = ? AND jsonb_exists(dr.payload, ?)
+                ORDER BY m.id, dr.ordinal
+                """, fieldCode, revisionId, fieldCode);
+        List<FieldRow> out = new ArrayList<>(rows.size());
+        for (var r : rows) {
+            out.add(new FieldRow(Objects.toString(r.get("path"), ""),
+                    ((Number) r.get("ordinal")).longValue(),
+                    r.get("val") == null ? null : String.valueOf(r.get("val"))));
+        }
+        return out;
+    }
+
+    @Override
+    public long countRowsUsingFieldCode(long workspaceId, String fieldCode, String code) {
+        Long c = db.queryForObject("""
+                SELECT count(*) FROM data_row dr
+                JOIN manifest_entry me ON me.asset_id = dr.asset_id
+                JOIN revision r ON r.id = me.revision_id
+                JOIN dataset d ON d.id = r.dataset_id
+                WHERE d.workspace_id = ? AND r.state IN ('DRAFT','REVIEW','PUBLISHED')
+                  AND dr.payload->>? = ?
+                """, Long.class, workspaceId, fieldCode, code);
+        return c == null ? 0L : c;
     }
 
     @Override

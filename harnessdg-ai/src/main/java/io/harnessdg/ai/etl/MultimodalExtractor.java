@@ -7,6 +7,7 @@ import io.harnessdg.ai.spi.AiGovernanceProvider.SourceAsset;
 import io.harnessdg.common.service.StorageService;
 import io.harnessdg.common.service.TextDecoding;
 import io.harnessdg.common.service.WorkerRunner;
+import io.harnessdg.common.spi.StructuredRowReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -28,13 +29,22 @@ public class MultimodalExtractor {
     private final StorageService store;
     private final WorkerRunner worker;
     private final ObjectMapper mapper;
+    private final StructuredRowReader rowReader;
 
     public MultimodalExtractor(AiGovernanceRepository repo, StorageService store,
                                WorkerRunner worker, ObjectMapper mapper) {
+        this(repo, store, worker, mapper, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public MultimodalExtractor(AiGovernanceRepository repo, StorageService store,
+                               WorkerRunner worker, ObjectMapper mapper,
+                               StructuredRowReader rowReader) {
         this.repo = repo;
         this.store = store;
         this.worker = worker;
         this.mapper = mapper;
+        this.rowReader = rowReader;
     }
 
     public record SourceRef(long datasetId, long revisionId, String slug, String title, int versionNumber,
@@ -183,12 +193,11 @@ public class MultimodalExtractor {
                 }
             }
 
-            // Tabular rows from data_row (full batched stream in formal mode; bounded sample in preview mode)
+            // Tabular rows via unified StructuredRowReader (covers PG + Parquet + mixed revisions)
             Map<String, String> fieldMappings = src.fieldMappings() == null ? Map.of() : src.fieldMappings();
             int[] loadedForSrc = {0};
-            long srcTotalRows = repo.countRevisionRows(src.revisionId());
-            if (srcTotalRows <= 0 && !previewMode) {
-                // Unit tests may mock listRevisionRows without countRevisionRows
+            long srcTotalRows = rowReader != null ? rowReader.countRevisionRows(src.revisionId()) : repo.countRevisionRows(src.revisionId());
+            if (srcTotalRows <= 0 && !previewMode && rowReader == null) {
                 var fallback = repo.listRevisionRows(src.revisionId(), 20000);
                 srcTotalRows = fallback.size();
                 for (String json : fallback) {
@@ -196,17 +205,25 @@ public class MultimodalExtractor {
                     loadedForSrc[0]++;
                 }
             } else if (previewMode) {
-                var rawRows = repo.listRevisionRows(src.revisionId(), rowLimitPerRev);
+                var rawRows = rowReader != null ? rowReader.sampleRevisionRows(src.revisionId(), rowLimitPerRev)
+                        : repo.listRevisionRows(src.revisionId(), rowLimitPerRev);
                 for (String json : rawRows) {
                     appendTabularRecord(records, src, fieldMappings, json);
                     loadedForSrc[0]++;
                 }
                 if (srcTotalRows > loadedForSrc[0]) truncated = true;
             } else {
-                repo.streamRevisionRows(src.revisionId(), 2000, json -> {
-                    appendTabularRecord(records, src, fieldMappings, json);
-                    loadedForSrc[0]++;
-                });
+                if (rowReader != null) {
+                    rowReader.streamRevisionRows(src.revisionId(), 2000, json -> {
+                        appendTabularRecord(records, src, fieldMappings, json);
+                        loadedForSrc[0]++;
+                    });
+                } else {
+                    repo.streamRevisionRows(src.revisionId(), 2000, json -> {
+                        appendTabularRecord(records, src, fieldMappings, json);
+                        loadedForSrc[0]++;
+                    });
+                }
             }
             srcRecords += loadedForSrc[0];
             totalRowsAvailable += srcTotalRows;

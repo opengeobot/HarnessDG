@@ -36,12 +36,24 @@ public class AiGovernanceService {
     private final GovernanceSkillService skills;
     private final TransactionTemplate tx;
     private final ObjectMapper mapper;
+    private final io.harnessdg.common.spi.StructuredRowReader rowReader;
+    private final io.harnessdg.common.service.CasService cas;
     private final Map<String, AiGovernanceProvider> providers = new LinkedHashMap<>();
 
     public AiGovernanceService(AiGovernanceRepository repo, AuthService auth, AuditService audit, DatasetService datasets,
                                StorageService store, WorkerRunner worker, TransferService transfers,
                                MasterDataModelService mdm, GovernanceSkillService skills,
                                TransactionTemplate tx, ObjectMapper mapper, List<AiGovernanceProvider> providerBeans) {
+        this(repo, auth, audit, datasets, store, worker, transfers, mdm, skills, tx, mapper, providerBeans, null, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AiGovernanceService(AiGovernanceRepository repo, AuthService auth, AuditService audit, DatasetService datasets,
+                               StorageService store, WorkerRunner worker, TransferService transfers,
+                               MasterDataModelService mdm, GovernanceSkillService skills,
+                               TransactionTemplate tx, ObjectMapper mapper, List<AiGovernanceProvider> providerBeans,
+                               io.harnessdg.common.spi.StructuredRowReader rowReader,
+                               io.harnessdg.common.service.CasService cas) {
         this.repo = repo;
         this.auth = auth;
         this.audit = audit;
@@ -53,6 +65,8 @@ public class AiGovernanceService {
         this.skills = skills;
         this.tx = tx;
         this.mapper = mapper;
+        this.rowReader = rowReader;
+        this.cas = cas;
         for (var p : providerBeans) {
             if ("multimodal_etl_engine".equals(p.key())) providers.put(p.key(), p);
         }
@@ -522,7 +536,7 @@ public class AiGovernanceService {
                     List<Map<String, Object>> mappedRows = new ArrayList<>();
                     // multimodal_etl_engine reads directly from source snapshots via MultimodalExtractor; avoid double loading
                     if (!"multimodal_etl_engine".equals(providerKey)) {
-                        repo.streamRevisionRows(sRid, 2000, json -> {
+                        java.util.function.Consumer<String> rowConsumer = json -> {
                             try {
                                 Map<String, Object> row = mapper.readValue(json, new TypeReference<>() {});
                                 if (!fieldMappings.isEmpty()) {
@@ -537,7 +551,12 @@ public class AiGovernanceService {
                             } catch (Exception ex) {
                                 throw new ApiError(422, "SOURCE_ROW_PARSE_ERROR", "源数据行解析失败：" + ex.getMessage());
                             }
-                        });
+                        };
+                        if (rowReader != null) {
+                            rowReader.streamRevisionRows(sRid, 2000, rowConsumer);
+                        } else {
+                            repo.streamRevisionRows(sRid, 2000, rowConsumer);
+                        }
                     }
                     slices.add(new AiGovernanceProvider.SourceSlice(sDid, sSlug, sTitle, sRid, sVer, mappedRows, List.of(), fieldMappings));
                 }
@@ -589,6 +608,9 @@ public class AiGovernanceService {
                 if (finalStored != null) {
                     Path rawPath = store.resolveVerified(finalStored.storageKey(), finalStored.sha256());
                     repo.insertAsset(finalStored.assetId(), wid, finalStored.storageKey(), finalStored.sha256(), finalStored.bytes(), outKind);
+                    if (cas != null) {
+                        cas.registerAssetInCas(wid, finalStored.assetId(), finalStored.storageKey(), finalStored.sha256());
+                    }
 
                     var inspected = worker.inspectStructuredAndStageRows(finalStored.assetId(), rawPath, outKind, "{}", "", null);
                     if (inspected.error() != null) {
@@ -605,6 +627,9 @@ public class AiGovernanceService {
                         }
                     }
                     repo.updateAssetCounts(finalStored.assetId(), rows, missing, dup);
+                    if (cas != null && rows > 0) {
+                        cas.materializeParquetForAsset(wid, finalStored.assetId(), finalStored.storageKey(), finalStored.sha256(), outKind, rows);
+                    }
                     repo.upsertGovernedEntry(targetRid, finalStored.assetId(), entryPath, outKind);
                 }
 

@@ -12,6 +12,7 @@ import java.util.function.Consumer;
  */
 public interface StructuredRowReader {
     record RowPage(long total, List<Map<String, Object>> rows) {}
+    record FieldRow(String path, long ordinal, String value) {}
 
     RowPage readAssetRowsPage(UUID assetId, int page, int pageSize);
 
@@ -20,6 +21,10 @@ public interface StructuredRowReader {
     void streamRevisionRows(long revisionId, int batchSize, Consumer<String> consumer);
 
     List<String> sampleRevisionRows(long revisionId, int limit);
+
+    List<FieldRow> findFieldRowsForValidation(long revisionId, String fieldCode);
+
+    long countRowsUsingFieldCode(long workspaceId, String fieldCode, String code);
 
     long countInvalidDictValues(long workspaceId, String dictCode, List<String> activeCodes);
 }

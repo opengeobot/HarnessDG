@@ -35,6 +35,7 @@ public class TransferService {
     private final AuthService auth;
     private final AuditService audit;
     private final ObjectMapper mapper;
+    private final io.harnessdg.common.service.CasService cas;
     private final ExecutorService executor = Executors.newFixedThreadPool(4);
 
     @Value("${dg.transfer.small-file-max-bytes:1048576}") long smallFileMaxBytes;
@@ -48,6 +49,13 @@ public class TransferService {
 
     public TransferService(TransferRepository repo, TransactionTemplate tx, StorageService store,
                            WorkerRunner worker, AuthService auth, AuditService audit, ObjectMapper mapper) {
+        this(repo, tx, store, worker, auth, audit, mapper, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public TransferService(TransferRepository repo, TransactionTemplate tx, StorageService store,
+                           WorkerRunner worker, AuthService auth, AuditService audit, ObjectMapper mapper,
+                           io.harnessdg.common.service.CasService cas) {
         this.repo = repo;
         this.tx = tx;
         this.store = store;
@@ -55,6 +63,7 @@ public class TransferService {
         this.auth = auth;
         this.audit = audit;
         this.mapper = mapper;
+        this.cas = cas;
     }
 
     private String shortCode(String prefix) {
@@ -628,6 +637,9 @@ public class TransferService {
         Path rawFile = store.resolveVerified(st.storageKey(), st.sha256());
 
         repo.insertAsset(st.assetId(), wid, st.storageKey(), st.sha256(), st.bytes(), kind);
+        if (cas != null) {
+            cas.registerAssetInCas(wid, st.assetId(), st.storageKey(), st.sha256());
+        }
 
         List<WorkerRunner.SampleLinkRaw> links = new ArrayList<>();
         if (WorkerRunner.isStructured(kind)) {
@@ -644,6 +656,9 @@ public class TransferService {
                         false, Map.of("path", path, "line", first.line(), "field", first.field()));
             }
             repo.updateAssetCounts(st.assetId(), res.rows(), res.missing(), res.duplicates());
+            if (cas != null && res.rows() > 0) {
+                cas.materializeParquetForAsset(wid, st.assetId(), st.storageKey(), st.sha256(), kind, res.rows());
+            }
             return new PreparedMemberRef(memberId, st, subset, split, path, modality, sampleId, op,
                     res.rows(), res.missing(), res.duplicates(), Map.of(), links);
         } else {

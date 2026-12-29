@@ -6,6 +6,7 @@ import io.harnessdg.common.exception.ApiError;
 import io.harnessdg.common.model.Card;
 import io.harnessdg.common.model.Principal;
 import io.harnessdg.common.service.AuditService;
+import io.harnessdg.common.spi.StructuredRowReader;
 import io.harnessdg.common.spi.WorkspaceSeedContributor;
 import io.harnessdg.dictionary.repository.DictionaryRepository;
 import java.io.*;
@@ -23,12 +24,15 @@ public class DictionaryService implements WorkspaceSeedContributor {
     private final AuthService auth;
     private final AuditService audit;
     private final ObjectMapper mapper;
+    private final StructuredRowReader rowReader;
 
-    public DictionaryService(DictionaryRepository repo, AuthService auth, AuditService audit, ObjectMapper mapper) {
+    public DictionaryService(DictionaryRepository repo, AuthService auth, AuditService audit, ObjectMapper mapper,
+                             StructuredRowReader rowReader) {
         this.repo = repo;
         this.auth = auth;
         this.audit = audit;
         this.mapper = mapper;
+        this.rowReader = rowReader;
     }
 
     public record ItemRow(String code, String label, String aliases, String parentCode, int sortOrder, String status, String description) {}
@@ -413,7 +417,7 @@ public class DictionaryService implements WorkspaceSeedContributor {
             for (String code : newlyDisabled) {
                 int codeCount = 0;
                 for (var f : refFields) {
-                    codeCount += repo.countRowsUsingFieldCode(wid, (String) f.get("code"), code);
+                    codeCount += rowReader.countRowsUsingFieldCode(wid, (String) f.get("code"), code);
                 }
                 disabledCodeCounts.put(code, codeCount);
                 affectedRecords += codeCount;

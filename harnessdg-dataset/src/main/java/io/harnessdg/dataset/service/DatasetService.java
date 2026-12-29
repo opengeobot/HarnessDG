@@ -6,9 +6,11 @@ import io.harnessdg.common.model.Card;
 import io.harnessdg.common.model.PageResult;
 import io.harnessdg.common.model.Principal;
 import io.harnessdg.common.service.AuditService;
+import io.harnessdg.common.service.CasService;
 import io.harnessdg.common.service.LocalLakeStore;
 import io.harnessdg.common.service.StorageService;
 import io.harnessdg.common.service.WorkerRunner;
+import io.harnessdg.common.spi.StructuredRowReader;
 import io.harnessdg.dataset.repository.DatasetRepository;
 import io.harnessdg.dictionary.service.DictionaryService;
 import java.io.*;
@@ -28,9 +30,12 @@ public class DatasetService {
     private final StorageService store;
     private final WorkerRunner worker;
     private final TransferService transfers;
+    private final StructuredRowReader rowReader;
+    private final CasService cas;
 
     public DatasetService(DatasetRepository repo, AuthService auth, AuditService audit, DictionaryService dicts,
-                          StorageService store, WorkerRunner worker, TransferService transfers) {
+                          StorageService store, WorkerRunner worker, TransferService transfers,
+                          StructuredRowReader rowReader, CasService cas) {
         this.repo = repo;
         this.auth = auth;
         this.audit = audit;
@@ -38,6 +43,8 @@ public class DatasetService {
         this.store = store;
         this.worker = worker;
         this.transfers = transfers;
+        this.rowReader = rowReader;
+        this.cas = cas;
     }
 
     public record DownloadAsset(String path, String sha256, long bytes, Path resolvedPath) {}
@@ -321,6 +328,7 @@ public class DatasetService {
         Path rawPath = store.resolveVerified(stored.storageKey(), stored.sha256());
 
         repo.insertAsset(stored.assetId(), wid, stored.storageKey(), stored.sha256(), stored.bytes(), kind);
+        cas.registerAssetInCas(wid, stored.assetId(), stored.storageKey(), stored.sha256());
 
         String specJson = Objects.toString(rev.get("spec_snapshot"), "{}");
         String specDigest = Objects.toString(rev.get("spec_digest"), "").strip();
@@ -339,6 +347,7 @@ public class DatasetService {
             missing = res.missing();
             dup = res.duplicates();
             repo.updateAssetCounts(stored.assetId(), rows, missing, dup);
+            cas.materializeParquetForAsset(wid, stored.assetId(), stored.storageKey(), stored.sha256(), kind, rows);
         } else {
             Map<String, Object> meta = worker.inspectMedia(rawPath, kind);
             repo.updateAssetMetadata(stored.assetId(), worker.toJson(meta));
@@ -423,13 +432,13 @@ public class DatasetService {
                 if ("ACTIVE".equals(it.get("status"))) active.add((String) it.get("code"));
             }
             Map<String, Object> fieldMap = mappings.get(fCode) instanceof Map<?, ?> fm ? (Map<String, Object>) fm : Map.of();
-            for (var r : repo.findFieldRowsForValidation(rid, fCode)) {
-                String val = Objects.toString(r.get("val"), "");
+            for (var r : rowReader.findFieldRowsForValidation(rid, fCode)) {
+                String val = Objects.toString(r.value(), "");
                 if (val.isEmpty()) continue;
                 String mapped = fieldMap.containsKey(val) ? Objects.toString(fieldMap.get(val), val) : val;
                 if (!active.contains(mapped)) {
                     violations.add(Map.of(
-                            "path", r.get("path"), "line", r.get("ordinal"),
+                            "path", r.path(), "line", r.ordinal(),
                             "field", fCode, "value", val,
                             "message", "值 " + val + " 在目标字典 " + dCode + " v" + dSnap.get("version") + " 中无效或已停用"
                     ));
@@ -540,7 +549,9 @@ public class DatasetService {
             var blockers = computeBlockers(rev, files);
             check(blockers.isEmpty(), String.join("，", blockers));
             for (var f : files) {
-                store.resolveVerified(repo.findAssetStorageKey(f.get("id")), ((String) f.get("sha256")).strip());
+                String fSha = ((String) f.get("sha256")).strip();
+                cas.assertNotCorrupt(wid, fSha);
+                store.resolveVerified(repo.findAssetStorageKey(f.get("id")), fSha);
             }
             String digest = transfers.computeRevisionManifestDigest(rid);
             long newGen = ((Number) rev.get("generation")).longValue() + 1;
@@ -569,7 +580,9 @@ public class DatasetService {
             var blockers = computeBlockers(rev, files);
             check(blockers.isEmpty(), String.join("，", blockers));
             for (var f : files) {
-                store.resolveVerified(repo.findAssetStorageKey(f.get("id")), ((String) f.get("sha256")).strip());
+                String fSha = ((String) f.get("sha256")).strip();
+                cas.assertNotCorrupt(wid, fSha);
+                store.resolveVerified(repo.findAssetStorageKey(f.get("id")), fSha);
             }
             String digest = transfers.computeRevisionManifestDigest(rid);
             repo.publishRevision(rid, digest, actor.userId());
@@ -621,10 +634,11 @@ public class DatasetService {
     public String getRowsJson(Principal principal, long wid, long did, long rid, UUID assetId, int page) {
         check(page >= 1 && page <= 50000, "页码无效");
         var file = visibleAsset(principal, wid, did, rid, assetId);
-        var list = repo.listAssetRowsPage(assetId, (page - 1) * 20);
+        cas.assertNotCorrupt(wid, Objects.toString(file.get("sha256"), "").strip());
+        var rowPage = rowReader.readAssetRowsPage(assetId, page, 20);
         audit.record(wid, did, rid, principal, "preview", "asset", assetId.toString(),
                 null, "SUCCESS", file.get("path") + " · page " + page, Map.of());
-        return "{\"total\":" + file.get("row_count") + ",\"rows\":[" + String.join(",", list) + "]}";
+        return "{\"total\":" + rowPage.total() + ",\"rows\":" + worker.toJson(rowPage.rows()) + "}";
     }
 
     public DownloadAsset prepareDownload(Principal principal, long wid, long did, long rid, UUID assetId, String rangeHeader) {
@@ -632,7 +646,7 @@ public class DatasetService {
         String storageKey = (String) file.get("storage_key");
         String sha = ((String) file.get("sha256")).strip();
         long totalLen = ((Number) file.get("bytes")).longValue();
-        Path path = store.resolveVerified(storageKey, sha);
+        Path path = cas.resolveForRead(wid, storageKey, sha, rangeHeader);
         audit.record(wid, did, rid, principal, "access", "asset", assetId.toString(),
                 null, "SUCCESS", file.get("path") + (rangeHeader != null ? " · " + rangeHeader : ""),
                 Map.of("sha256", sha));
@@ -649,7 +663,7 @@ public class DatasetService {
 
     public Map<String, Object> reconcile(Principal principal, long wid) {
         auth.requireWorkspaceRole(principal, wid, "reviewer");
-        return store.reconcile(wid, repo.listWorkspaceAssetKeys(wid));
+        return store.reconcile(wid, cas.listAllReferencedKeys(wid));
     }
 
     public List<Map<String, Object>> listEvents(Principal actor, long wid, Long datasetId, int limit) {

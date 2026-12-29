@@ -10,6 +10,7 @@ import io.harnessdg.common.service.AuditService;
 import io.harnessdg.common.service.LlmService;
 import io.harnessdg.common.service.StorageService;
 import io.harnessdg.common.service.TextDecoding;
+import io.harnessdg.common.spi.StructuredRowReader;
 import io.harnessdg.dataset.service.DatasetService;
 import io.harnessdg.dictionary.service.DictionaryService;
 import java.math.BigDecimal;
@@ -38,9 +39,11 @@ public class AiQueryService {
     private final StorageService store;
     private final LlmService llm;
     private final ObjectMapper mapper;
+    private final StructuredRowReader rowReader;
 
     public AiQueryService(AiQueryRepository repo, AuthService auth, AuditService audit, DictionaryService dicts,
-                          DatasetService datasets, StorageService store, LlmService llm, ObjectMapper mapper) {
+                          DatasetService datasets, StorageService store, LlmService llm, ObjectMapper mapper,
+                          StructuredRowReader rowReader) {
         this.repo = repo;
         this.auth = auth;
         this.audit = audit;
@@ -49,6 +52,7 @@ public class AiQueryService {
         this.store = store;
         this.llm = llm;
         this.mapper = mapper;
+        this.rowReader = rowReader;
     }
 
     private String validateField(String raw) {
@@ -187,7 +191,7 @@ public class AiQueryService {
         long rid = ((Number) card.get("id")).longValue();
         var files = datasets.listManifest(rid, "", "", "");
 
-        var rawPayloads = repo.listSamplePayloads(rid, 2000);
+        var rawPayloads = rowReader.sampleRevisionRows(rid, 2000);
         List<Map<String, Object>> sampleRows = new ArrayList<>();
         Map<String, Integer> nonNull = new LinkedHashMap<>();
         Map<String, Set<String>> distinct = new LinkedHashMap<>();
@@ -448,21 +452,12 @@ public class AiQueryService {
         int limit = body.get("limit") instanceof Number n ? Math.max(1, Math.min(200, n.intValue())) : 20;
         int offset = body.get("offset") instanceof Number n ? Math.max(0, n.intValue()) : 0;
 
-        StringBuilder where = new StringBuilder(" WHERE m.revision_id = ?");
-        List<Object> params = new ArrayList<>();
-        params.add(rid);
-
         String subset = Objects.toString(body.get("subset"), "").strip();
-        if (!subset.isEmpty()) { where.append(" AND m.subset = ?"); params.add(subset); }
         String split = Objects.toString(body.get("split"), "").strip();
-        if (!split.isEmpty()) { where.append(" AND m.split = ?"); params.add(split); }
         String assetId = Objects.toString(body.get("asset_id"), "").strip();
-        if (!assetId.isEmpty()) { where.append(" AND m.asset_id = ?::uuid"); params.add(assetId); }
-        String search = Objects.toString(body.get("search"), "").strip();
-        if (!search.isEmpty()) {
-            where.append(" AND lower(dr.payload::text) LIKE ?");
-            params.add("%" + search.toLowerCase(Locale.ROOT) + "%");
-        }
+        String search = Objects.toString(body.get("search"), "").strip().toLowerCase(Locale.ROOT);
+
+        List<Map<String, Object>> parsedFilters = new ArrayList<>();
         if (body.get("filters") instanceof List<?> filters) {
             for (Object fo : filters) {
                 if (!(fo instanceof Map<?, ?> fm)) continue;
@@ -470,62 +465,22 @@ public class AiQueryService {
                 String op = Objects.toString(fm.get("op"), "eq").strip().toLowerCase(Locale.ROOT);
                 check(VALID_OPS.contains(op), "不支持的过滤操作符：" + op);
                 Object val = fm.get("value");
-                switch (op) {
-                    case "eq" -> {
-                        where.append(" AND dr.payload->>? = ?");
-                        params.add(field);
-                        params.add(val == null ? "" : String.valueOf(val));
-                    }
-                    case "neq" -> {
-                        where.append(" AND coalesce(dr.payload->>?, '') <> ?");
-                        params.add(field);
-                        params.add(val == null ? "" : String.valueOf(val));
-                    }
-                    case "contains" -> {
-                        where.append(" AND lower(coalesce(dr.payload->>?, '')) LIKE ?");
-                        params.add(field);
-                        params.add("%" + (val == null ? "" : String.valueOf(val).toLowerCase(Locale.ROOT)) + "%");
-                    }
-                    case "in" -> {
-                        check(val instanceof List<?> vl && !vl.isEmpty(), "in 操作符需要非空数组");
-                        List<?> vl = (List<?>) val;
-                        String placeholders = String.join(",", Collections.nCopies(vl.size(), "?"));
-                        where.append(" AND dr.payload->>? IN (").append(placeholders).append(")");
-                        params.add(field);
-                        for (Object item : vl) params.add(String.valueOf(item));
-                    }
-                    case "gt", "gte", "lt", "lte" -> {
-                        String sqlOp = switch (op) {
-                            case "gt" -> ">";
-                            case "gte" -> ">=";
-                            case "lt" -> "<";
-                            default -> "<=";
-                        };
-                        BigDecimal num;
-                        try {
-                            num = new BigDecimal(String.valueOf(val));
-                        } catch (Exception ex) {
-                            throw new ApiError(422, "VALIDATION_ERROR", "数值比较操作符需要合法数字：" + val);
-                        }
-                        where.append(" AND (dr.payload->>?) ~ '^-?[0-9]+(\\.[0-9]+)?$' AND (dr.payload->>?)::numeric ").append(sqlOp).append(" ?");
-                        params.add(field);
-                        params.add(field);
-                        params.add(num);
-                    }
-                    case "is_null" -> {
-                        where.append(" AND coalesce(dr.payload->>?, '') = ''");
-                        params.add(field);
-                    }
-                    case "not_null" -> {
-                        where.append(" AND coalesce(dr.payload->>?, '') <> ''");
-                        params.add(field);
+                if ("in".equals(op)) {
+                    check(val instanceof List<?> vl && !vl.isEmpty(), "in 操作符需要非空数组");
+                } else if (Set.of("gt", "gte", "lt", "lte").contains(op)) {
+                    try {
+                        new BigDecimal(String.valueOf(val));
+                    } catch (Exception ex) {
+                        throw new ApiError(422, "VALIDATION_ERROR", "数值比较操作符需要合法数字：" + val);
                     }
                 }
+                Map<String, Object> pf = new LinkedHashMap<>();
+                pf.put("field", field);
+                pf.put("op", op);
+                pf.put("value", val);
+                parsedFilters.add(pf);
             }
         }
-
-        String fromSql = " FROM data_row dr JOIN manifest_entry m ON m.asset_id = dr.asset_id" + where;
-        Long totalMatched = repo.countMatchedRows(fromSql, params.toArray());
 
         List<String> selectFields = new ArrayList<>();
         if (body.get("select") instanceof List<?> sel) {
@@ -533,68 +488,186 @@ public class AiQueryService {
         }
 
         String groupBy = Objects.toString(body.get("group_by"), "").strip();
-        List<Map<String, Object>> groups = List.of();
-        if (!groupBy.isEmpty()) {
-            String gf = validateField(groupBy);
-            String aggExpr = "count(*) AS value";
-            List<Object> grpParams = new ArrayList<>();
-            grpParams.add(gf);
-            if (body.get("agg") instanceof Map<?, ?> aggMap) {
-                String aggType = Objects.toString(aggMap.get("op"), "count").strip().toLowerCase(Locale.ROOT);
-                String aggField = Objects.toString(aggMap.get("field"), "").strip();
-                if (!"count".equals(aggType)) {
-                    check(Set.of("min", "max", "avg").contains(aggType), "不支持的聚合函数：" + aggType);
-                    String af = validateField(aggField);
-                    aggExpr = aggType + "(CASE WHEN (dr.payload->>?) ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (dr.payload->>?)::numeric ELSE NULL END) AS value";
-                    grpParams.add(af);
-                    grpParams.add(af);
-                }
+        String gf = groupBy.isEmpty() ? "" : validateField(groupBy);
+        String aggType = "count";
+        String af = "";
+        if (!gf.isEmpty() && body.get("agg") instanceof Map<?, ?> aggMap) {
+            aggType = Objects.toString(aggMap.get("op"), "count").strip().toLowerCase(Locale.ROOT);
+            if (!"count".equals(aggType)) {
+                check(Set.of("min", "max", "avg").contains(aggType), "不支持的聚合函数：" + aggType);
+                af = validateField(Objects.toString(aggMap.get("field"), ""));
             }
-            grpParams.addAll(params);
-            grpParams.add(limit);
-            String grpSql = "SELECT coalesce(dr.payload->>?, '(空)') AS group_key, count(*) AS row_count, " + aggExpr
-                    + fromSql + " GROUP BY 1 ORDER BY row_count DESC, 1 ASC LIMIT ?";
-            groups = repo.queryGroups(grpSql, grpParams.toArray());
         }
 
-        List<Object> rowParams = new ArrayList<>(params);
-        rowParams.add(limit);
-        rowParams.add(offset);
-        var rawRows = repo.queryPagedRows(
-                "SELECT m.path, dr.ordinal, dr.payload::text AS payload" + fromSql + " ORDER BY m.id, dr.ordinal LIMIT ? OFFSET ?",
-                rowParams.toArray());
-        List<Map<String, Object>> rows = new ArrayList<>();
+        // Single-pass global evaluation over unified StructuredRowReader (covers PG + Parquet + mixed revisions).
+        // avg is accumulated as sum / valid_count (never averaged over group averages).
+        long totalMatched = 0L;
+        List<Map<String, Object>> pageRows = new ArrayList<>();
         Set<String> cols = new LinkedHashSet<>(selectFields);
-        for (var r : rawRows) {
+        Map<String, long[]> grpCounts = new LinkedHashMap<>();
+        Map<String, BigDecimal> grpSums = new LinkedHashMap<>();
+        Map<String, BigDecimal> grpMins = new LinkedHashMap<>();
+        Map<String, BigDecimal> grpMaxs = new LinkedHashMap<>();
+
+        // Resolve matching assetIds preserving manifest entry_id order for stable pagination
+        List<UUID> allowedAssets = null;
+        if (!subset.isEmpty() || !split.isEmpty() || !assetId.isEmpty()) {
+            LinkedHashSet<UUID> ordered = new LinkedHashSet<>();
+            for (var f : datasets.listManifest(rid, subset, split, "")) {
+                UUID fid = (UUID) f.get("id");
+                if (!assetId.isEmpty() && !fid.toString().equals(assetId)) continue;
+                ordered.add(fid);
+            }
+            allowedAssets = new ArrayList<>(ordered);
+        }
+
+        final long[] matchedRef = {0L};
+        final int finalLimit = limit;
+        final int finalOffset = offset;
+        final String finalSearch = search;
+        final String finalGf = gf;
+        final String finalAgg = aggType;
+        final String finalAf = af;
+
+        java.util.function.Consumer<String> rowConsumer = json -> {
+            Map<String, Object> parsed;
             try {
-                Map<String, Object> parsed = mapper.readValue((String) r.get("payload"), new TypeReference<>() {});
+                parsed = mapper.readValue(json, new TypeReference<>() {});
+            } catch (Exception ignored) {
+                return;
+            }
+            if (!finalSearch.isEmpty() && !json.toLowerCase(Locale.ROOT).contains(finalSearch)) return;
+            for (var pf : parsedFilters) {
+                String f = (String) pf.get("field");
+                String op = (String) pf.get("op");
+                Object val = pf.get("value");
+                if (!matchesFilter(parsed.get(f), op, val)) return;
+            }
+            long idx = matchedRef[0]++;
+            if (!finalGf.isEmpty()) {
+                Object gv = parsed.get(finalGf);
+                String gk = (gv == null || String.valueOf(gv).isEmpty()) ? "(空)" : String.valueOf(gv);
+                long[] cc = grpCounts.computeIfAbsent(gk, k -> new long[2]);
+                cc[0]++;
+                if (!"count".equals(finalAgg)) {
+                    Object av = parsed.get(finalAf);
+                    BigDecimal num = tryDecimal(av);
+                    if (num != null) {
+                        cc[1]++;
+                        grpSums.merge(gk, num, BigDecimal::add);
+                        grpMins.merge(gk, num, BigDecimal::min);
+                        grpMaxs.merge(gk, num, BigDecimal::max);
+                    }
+                }
+            }
+            if (idx >= finalOffset && pageRows.size() < finalLimit) {
                 if (selectFields.isEmpty()) {
                     cols.addAll(parsed.keySet());
-                    rows.add(parsed);
+                    pageRows.add(parsed);
                 } else {
                     Map<String, Object> proj = new LinkedHashMap<>();
                     for (String sf : selectFields) proj.put(sf, parsed.get(sf));
-                    rows.add(proj);
+                    pageRows.add(proj);
                 }
-            } catch (Exception ignored) {}
+            }
+        };
+
+        if (allowedAssets != null) {
+            for (UUID fid : allowedAssets) {
+                int p = 1;
+                while (true) {
+                    var rp = rowReader.readAssetRowsPage(fid, p, 200);
+                    if (rp.rows().isEmpty()) break;
+                    for (var r : rp.rows()) {
+                        try { rowConsumer.accept(mapper.writeValueAsString(r)); } catch (Exception ignored) {}
+                    }
+                    if ((long) p * 200 >= rp.total()) break;
+                    p++;
+                }
+            }
+        } else {
+            rowReader.streamRevisionRows(rid, 2000, rowConsumer);
+        }
+        totalMatched = matchedRef[0];
+
+        List<Map<String, Object>> groups = new ArrayList<>();
+        if (!gf.isEmpty()) {
+            var sorted = new ArrayList<>(grpCounts.entrySet());
+            sorted.sort((a, b) -> {
+                int cmp = Long.compare(b.getValue()[0], a.getValue()[0]);
+                return cmp != 0 ? cmp : a.getKey().compareTo(b.getKey());
+            });
+            for (int i = 0; i < Math.min(limit, sorted.size()); i++) {
+                var en = sorted.get(i);
+                String gk = en.getKey();
+                long rcnt = en.getValue()[0];
+                long vcnt = en.getValue()[1];
+                Object aggVal = switch (aggType) {
+                    case "count" -> rcnt;
+                    case "min" -> grpMins.get(gk);
+                    case "max" -> grpMaxs.get(gk);
+                    case "avg" -> vcnt == 0 ? null : grpSums.get(gk).divide(BigDecimal.valueOf(vcnt), 6, java.math.RoundingMode.HALF_UP);
+                    default -> rcnt;
+                };
+                Map<String, Object> gm = new LinkedHashMap<>();
+                gm.put("group_key", gk);
+                gm.put("row_count", rcnt);
+                gm.put("value", aggVal);
+                groups.add(gm);
+            }
         }
 
         long execMs = Math.max(0, (System.nanoTime() - t0) / 1_000_000L);
         audit.record(wid, did, rid, actor, "ai_query", "dataset", String.valueOf(did),
-                null, "SUCCESS", "AI查询 matched=" + totalMatched + " returned=" + rows.size(),
+                null, "SUCCESS", "AI查询 matched=" + totalMatched + " returned=" + pageRows.size(),
                 Map.of("exec_ms", execMs, "limit", limit));
 
         var out = new LinkedHashMap<String, Object>();
         out.put("dataset_id", did);
         out.put("revision_id", rid);
         out.put("version", "v" + card.get("number"));
-        out.put("total_matched", totalMatched == null ? 0 : totalMatched);
-        out.put("returned", rows.size());
+        out.put("total_matched", totalMatched);
+        out.put("returned", pageRows.size());
         out.put("columns", new ArrayList<>(cols));
-        out.put("rows", rows);
+        out.put("rows", pageRows);
         out.put("groups", groups);
         out.put("execution_ms", execMs);
         return out;
+    }
+
+    private static BigDecimal tryDecimal(Object v) {
+        if (v == null) return null;
+        String s = String.valueOf(v).strip();
+        if (!FLOAT_PAT.matcher(s).matches()) return null;
+        try { return new BigDecimal(s); } catch (Exception e) { return null; }
+    }
+
+    private static boolean matchesFilter(Object rawVal, String op, Object filterVal) {
+        String s = rawVal == null ? "" : String.valueOf(rawVal);
+        return switch (op) {
+            case "eq" -> rawVal != null && s.equals(filterVal == null ? "" : String.valueOf(filterVal));
+            case "neq" -> !s.equals(filterVal == null ? "" : String.valueOf(filterVal));
+            case "contains" -> s.toLowerCase(Locale.ROOT).contains(filterVal == null ? "" : String.valueOf(filterVal).toLowerCase(Locale.ROOT));
+            case "in" -> {
+                if (!(filterVal instanceof List<?> vl)) yield false;
+                yield rawVal != null && vl.stream().anyMatch(item -> s.equals(String.valueOf(item)));
+            }
+            case "gt", "gte", "lt", "lte" -> {
+                BigDecimal left = tryDecimal(rawVal);
+                BigDecimal right = tryDecimal(filterVal);
+                if (left == null || right == null) yield false;
+                int cmp = left.compareTo(right);
+                yield switch (op) {
+                    case "gt" -> cmp > 0;
+                    case "gte" -> cmp >= 0;
+                    case "lt" -> cmp < 0;
+                    default -> cmp <= 0;
+                };
+            }
+            case "is_null" -> s.isEmpty();
+            case "not_null" -> !s.isEmpty();
+            default -> false;
+        };
     }
 
     public Map<String, Object> getLineage(Principal actor, long wid, long did) {
