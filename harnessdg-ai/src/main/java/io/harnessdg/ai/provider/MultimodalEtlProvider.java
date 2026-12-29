@@ -41,7 +41,8 @@ public class MultimodalEtlProvider implements AiGovernanceProvider {
     @Override
     public GovernanceResult execute(GovernanceContext ctx) {
         List<MultimodalExtractor.SourceRef> refs = ctx.sources().stream()
-                .map(s -> new MultimodalExtractor.SourceRef(s.datasetId(), s.revisionId(), s.slug(), s.title(), s.versionNumber()))
+                .map(s -> new MultimodalExtractor.SourceRef(s.datasetId(), s.revisionId(), s.slug(), s.title(),
+                        s.versionNumber(), s.fieldMappings() == null ? Map.of() : s.fieldMappings()))
                 .toList();
         var extracted = extractor.extract(refs, false);
 

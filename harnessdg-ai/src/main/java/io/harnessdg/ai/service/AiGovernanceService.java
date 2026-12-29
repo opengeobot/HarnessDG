@@ -532,7 +532,7 @@ public class AiGovernanceService {
                             mappedRows.add(row);
                         }
                     }
-                    slices.add(new AiGovernanceProvider.SourceSlice(sDid, sSlug, sTitle, sRid, sVer, mappedRows));
+                    slices.add(new AiGovernanceProvider.SourceSlice(sDid, sSlug, sTitle, sRid, sVer, mappedRows, List.of(), fieldMappings));
                 }
 
                 var ctx = new AiGovernanceProvider.GovernanceContext(
@@ -598,6 +598,7 @@ public class AiGovernanceService {
                 }
 
                 // Zero-copy link curated non-tabular multimodal assets into target dataset revision
+                repo.deleteCuratedEntries(targetRid);
                 if (res.curatedAssets() != null) {
                     for (var ca : res.curatedAssets()) {
                         repo.linkCuratedAsset(targetRid, ca.assetId(), ca.subset(), ca.split(), ca.path(), ca.modality(), ca.sampleId());

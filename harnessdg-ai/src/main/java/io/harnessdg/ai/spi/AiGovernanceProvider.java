@@ -49,11 +49,17 @@ public interface AiGovernanceProvider {
             long revisionId,
             int versionNumber,
             List<Map<String, Object>> rows,
-            List<SourceAsset> assets
+            List<SourceAsset> assets,
+            Map<String, String> fieldMappings
     ) {
         public SourceSlice(long datasetId, String slug, String title, long revisionId, int versionNumber,
                            List<Map<String, Object>> rows) {
-            this(datasetId, slug, title, revisionId, versionNumber, rows, List.of());
+            this(datasetId, slug, title, revisionId, versionNumber, rows, List.of(), Map.of());
+        }
+
+        public SourceSlice(long datasetId, String slug, String title, long revisionId, int versionNumber,
+                           List<Map<String, Object>> rows, List<SourceAsset> assets) {
+            this(datasetId, slug, title, revisionId, versionNumber, rows, assets, Map.of());
         }
     }
 

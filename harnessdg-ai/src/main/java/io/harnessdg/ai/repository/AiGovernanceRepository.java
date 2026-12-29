@@ -250,6 +250,10 @@ public class AiGovernanceRepository {
                 rows, missing, duplicates, assetId);
     }
 
+    public void deleteCuratedEntries(long targetRid) {
+        db.update("DELETE FROM manifest_entry WHERE revision_id=? AND path LIKE 'curated/%'", targetRid);
+    }
+
     public void linkCuratedAsset(long targetRid, UUID assetId, String subset, String split,
                                  String path, String modality, String sampleId) {
         db.update("""

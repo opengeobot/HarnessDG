@@ -129,7 +129,13 @@ public class EtlStepExecutor {
             if (!aid.isEmpty() && assetById.containsKey(aid) && keptAssetIds.add(aid)) {
                 SourceAsset sa = assetById.get(aid);
                 if (!"tabular".equals(sa.modality())) {
-                    String safePath = "curated/" + sa.modality() + "/" + sa.path().replaceFirst("^/+", "");
+                    String srcSlug = Objects.toString(r.get("_source_dataset"), "")
+                            .replaceAll("[^A-Za-z0-9_.-]+", "_")
+                            .replaceAll("^_+|_+$", "");
+                    String rel = sa.path().replaceFirst("^/+", "");
+                    String safePath = srcSlug.isEmpty()
+                            ? "curated/" + sa.modality() + "/" + rel
+                            : "curated/" + sa.modality() + "/" + srcSlug + "/" + rel;
                     curatedAssets.add(new CuratedAssetRef(
                             sa.assetId(), sa.subset(), sa.split(), safePath, sa.modality(),
                             Objects.toString(r.get("sample_id"), sa.sampleId())));

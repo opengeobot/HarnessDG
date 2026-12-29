@@ -104,6 +104,46 @@ class MultimodalEtlTest {
     }
 
     @Test
+    void fieldMappingsAndCuratedAssetSlugNamespacingWork() {
+        var repo = mock(io.harnessdg.ai.repository.AiGovernanceRepository.class);
+        var store = mock(io.harnessdg.common.service.StorageService.class);
+        var worker = mock(io.harnessdg.common.service.WorkerRunner.class);
+        var mapper = new ObjectMapper();
+        var extractor = new io.harnessdg.ai.etl.MultimodalExtractor(repo, store, worker, mapper);
+
+        UUID a1 = UUID.randomUUID();
+        UUID a2 = UUID.randomUUID();
+        when(repo.listRevisionAssets(1L)).thenReturn(List.of(Map.ofEntries(
+                Map.entry("asset_id", a1), Map.entry("subset", "default"), Map.entry("split", "train"),
+                Map.entry("path", "scan.png"), Map.entry("kind", "image"), Map.entry("sample_id", "S1"),
+                Map.entry("storage_key", "k1"), Map.entry("sha256", "sha1"), Map.entry("bytes", 100L),
+                Map.entry("row_count", 0), Map.entry("metadata", "{\"width\":256,\"height\":256,\"format\":\"png\"}")
+        )));
+        when(repo.listRevisionAssets(2L)).thenReturn(List.of(Map.ofEntries(
+                Map.entry("asset_id", a2), Map.entry("subset", "default"), Map.entry("split", "train"),
+                Map.entry("path", "scan.png"), Map.entry("kind", "image"), Map.entry("sample_id", "S2"),
+                Map.entry("storage_key", "k2"), Map.entry("sha256", "sha2"), Map.entry("bytes", 100L),
+                Map.entry("row_count", 0), Map.entry("metadata", "{\"width\":256,\"height\":256,\"format\":\"png\"}")
+        )));
+        when(repo.listRevisionRows(1L, 20000)).thenReturn(List.of("{\"patient_id\":\"P001\",\"val\":10}"));
+        when(repo.listRevisionRows(2L, 20000)).thenReturn(List.of("{\"sub_id\":\"P002\",\"val\":20}"));
+
+        var extracted = extractor.extract(List.of(
+                new io.harnessdg.ai.etl.MultimodalExtractor.SourceRef(10L, 1L, "team/src-a", "A", 1, Map.of("patient_id", "subject_id")),
+                new io.harnessdg.ai.etl.MultimodalExtractor.SourceRef(20L, 2L, "team/src-b", "B", 1, Map.of("sub_id", "subject_id"))
+        ), false);
+
+        assertTrue(extracted.records().stream().anyMatch(r -> "P001".equals(r.get("subject_id"))));
+        assertTrue(extracted.records().stream().anyMatch(r -> "P002".equals(r.get("subject_id"))));
+
+        var exec = newExecutor();
+        var res = exec.execute(1L, extracted.records(), extracted.allAssets(), List.of(), Map.of(), false);
+        assertEquals(2, res.curatedAssets().size());
+        long distinctPaths = res.curatedAssets().stream().map(io.harnessdg.ai.spi.AiGovernanceProvider.CuratedAssetRef::path).distinct().count();
+        assertEquals(2, distinctPaths, "identical relative paths from different datasets must not collide");
+    }
+
+    @Test
     void plannerFallbackGeneratesValidStepsAndMdmMergeWorks() {
         var planner = new EtlPipelinePlanner(new LlmService("", "", "deepseek", 30, new ObjectMapper()), new ObjectMapper());
         Map<String, Object> inspection = Map.of(

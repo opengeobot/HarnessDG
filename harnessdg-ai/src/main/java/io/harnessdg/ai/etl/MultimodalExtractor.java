@@ -37,7 +37,12 @@ public class MultimodalExtractor {
         this.mapper = mapper;
     }
 
-    public record SourceRef(long datasetId, long revisionId, String slug, String title, int versionNumber) {}
+    public record SourceRef(long datasetId, long revisionId, String slug, String title, int versionNumber,
+                            Map<String, String> fieldMappings) {
+        public SourceRef(long datasetId, long revisionId, String slug, String title, int versionNumber) {
+            this(datasetId, revisionId, slug, title, versionNumber, Map.of());
+        }
+    }
 
     public record ExtractionResult(
             List<String> modalities,
@@ -176,6 +181,7 @@ public class MultimodalExtractor {
             }
 
             // Tabular rows from data_row
+            Map<String, String> fieldMappings = src.fieldMappings() == null ? Map.of() : src.fieldMappings();
             var rawRows = repo.listRevisionRows(src.revisionId(), rowLimitPerRev);
             for (String json : rawRows) {
                 try {
@@ -184,7 +190,13 @@ public class MultimodalExtractor {
                     rec.put("_modality", "tabular");
                     rec.put("_source_dataset", src.slug());
                     rec.put("_source_version", "v" + src.versionNumber());
-                    rec.putAll(parsed);
+                    if (fieldMappings.isEmpty()) {
+                        rec.putAll(parsed);
+                    } else {
+                        for (var e : parsed.entrySet()) {
+                            rec.put(fieldMappings.getOrDefault(e.getKey(), e.getKey()), e.getValue());
+                        }
+                    }
                     records.add(rec);
                     srcRecords++;
                 } catch (Exception ignored) {}
