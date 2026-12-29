@@ -1,0 +1,10 @@
+.git
+.env
+data
+target
+web/node_modules
+web/dist
+tests
+samples
+__pycache__
+*.log

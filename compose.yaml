@@ -1,0 +1,70 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DG_USER:-harnessdg}
+      POSTGRES_PASSWORD: ${DG_PASSWORD:?Run ./start.sh or configure .env first}
+      POSTGRES_DB: harnessdg
+    ports:
+      - "127.0.0.1:${DG_PG_PORT:-55432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DG_USER:-harnessdg} -d harnessdg"]
+      interval: 2s
+      retries: 30
+      timeout: 3s
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    image: harnessdg-backend:0.1.0
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DG_HOST: 0.0.0.0
+      DG_PORT: 8080
+      DG_JDBC: ${DG_JDBC:-jdbc:postgresql://postgres:5432/harnessdg}
+      DG_USER: ${DG_USER:-harnessdg}
+      DG_PASSWORD: ${DG_PASSWORD:?Run ./start.sh or configure .env first}
+      DG_KEYS: ${DG_KEYS:?Run ./start.sh or configure .env first}
+      DG_ROOT: /data
+      DG_WORKER: /app/worker/inspect_file.py
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request, urllib.error, sys\ntry:\n  urllib.request.urlopen('http://127.0.0.1:8080/api/me', timeout=3)\nexcept urllib.error.HTTPError as e:\n  sys.exit(0 if e.code == 401 else 1)\nexcept Exception:\n  sys.exit(1)",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    image: harnessdg-web:0.1.0
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${DG_HOST:-0.0.0.0}:${DG_PORT:-52023}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/ || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:

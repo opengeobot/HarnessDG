@@ -1,0 +1,28 @@
+FROM alpine:3 AS build
+RUN apk add --no-cache openjdk21-jdk maven
+WORKDIR /src
+COPY pom.xml .
+RUN --mount=type=cache,target=/root/.m2 \
+    sh -c 'if [ -n "${https_proxy:-}" ]; then \
+      hp="${https_proxy#http://}"; hp="${hp#https://}"; hp="${hp%%/*}"; \
+      export MAVEN_OPTS="-Dhttp.proxyHost=${hp%:*} -Dhttp.proxyPort=${hp#*:} -Dhttps.proxyHost=${hp%:*} -Dhttps.proxyPort=${hp#*:}"; \
+    fi; mvn -B -q dependency:go-offline'
+COPY src ./src
+RUN --mount=type=cache,target=/root/.m2 \
+    sh -c 'if [ -n "${https_proxy:-}" ]; then \
+      hp="${https_proxy#http://}"; hp="${hp#https://}"; hp="${hp%%/*}"; \
+      export MAVEN_OPTS="-Dhttp.proxyHost=${hp%:*} -Dhttp.proxyPort=${hp#*:} -Dhttps.proxyHost=${hp%:*} -Dhttps.proxyPort=${hp#*:}"; \
+    fi; mvn -B -q package -DskipTests'
+
+FROM python:3.12-alpine
+RUN apk add --no-cache openjdk21-jre-headless
+WORKDIR /app
+COPY --from=build /src/target/harnessdg-0.1.0.jar /app/app.jar
+COPY worker/inspect_file.py /app/worker/inspect_file.py
+RUN mkdir -p /data
+ENV DG_HOST=0.0.0.0 \
+    DG_PORT=8080 \
+    DG_ROOT=/data \
+    DG_WORKER=/app/worker/inspect_file.py
+EXPOSE 8080
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]
