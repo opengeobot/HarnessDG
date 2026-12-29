@@ -14,12 +14,15 @@ RUN --mount=type=cache,target=/root/.m2 \
       export MAVEN_OPTS="-Dhttp.proxyHost=${hp%:*} -Dhttp.proxyPort=${hp#*:} -Dhttps.proxyHost=${hp%:*} -Dhttps.proxyPort=${hp#*:}"; \
     fi; mvn -B -q package -DskipTests'
 
-FROM python:3.12-alpine
-RUN apk add --no-cache openjdk21-jre-headless
+FROM python:3.12-slim
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      openjdk-21-jre-headless ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY --from=build /src/harnessdg-app/target/harnessdg-app-2.3.0.jar /app/app.jar
-COPY worker/inspect_file.py /app/worker/inspect_file.py
-RUN mkdir -p /data
+COPY --from=build /src/harnessdg-app/target/harnessdg-app-*.jar /app/app.jar
+COPY worker/ /app/worker/
+RUN mkdir -p /data /data/tmp/duckdb
 ENV DG_HOST=0.0.0.0 \
     DG_PORT=8080 \
     DG_ROOT=/data \
