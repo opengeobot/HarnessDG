@@ -14,8 +14,8 @@ export function SdkHelpPage({ workspace }: { workspace?: Workspace }) {
       </div>
 
       <section className="card pad">
-        <h2>1. 安装与环境自检</h2>
-        <pre className="cmdBlock">{`python -m pip install ./harnessdg_sdk-2.3.0-py3-none-any.whl\nhdg doctor`}</pre>
+        <h2>1. 安装与环境自检（V3.0）</h2>
+        <pre className="cmdBlock">{`python -m pip install ./harnessdg_sdk-3.0.0-py3-none-any.whl\n# 可选训练扩展（PyArrow / PyTorch IterableDataset）\npython -m pip install './harnessdg_sdk-3.0.0-py3-none-any.whl[train]'\nhdg doctor`}</pre>
 
         <h2 style={{ marginTop: 22 }}>2. 浏览器 PKCE 授权登录（无需手动复制密钥）</h2>
         <pre className="cmdBlock">{`hdg login --server ${origin} --workspace ${wsCode}\nhdg whoami\nhdg datasets list`}</pre>
@@ -28,6 +28,9 @@ export function SdkHelpPage({ workspace }: { workspace?: Workspace }) {
 
         <h2 style={{ marginTop: 22 }}>5. 按版本拉取与离线校验</h2>
         <pre className="cmdBlock">{`hdg pull <dataset-slug> --workspace ${wsCode} --version v1 --out ./local/v1 --resume\nhdg verify ./local/v1`}</pre>
+
+        <h2 style={{ marginTop: 22 }}>6. V3 分支 / MR / 检索 / MCP 桥接</h2>
+        <pre className="cmdBlock">{`hdg branch list <dataset-slug> --workspace ${wsCode}\nhdg mr list <dataset-slug> --workspace ${wsCode}\nhdg search "胃电图" --workspace ${wsCode} --json\nhdg mcp --server ${origin} --token hdg_pat_xxx`}</pre>
       </section>
 
       <section className="card pad">

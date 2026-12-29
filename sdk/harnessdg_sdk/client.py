@@ -536,6 +536,30 @@ class Client:
         _, raw, _ = self.request_raw("POST", "/api/v3/contrib/sessions", body={"title": title, "note": note}, headers=hdrs, allow_refresh=False)
         return json.loads(raw.decode("utf-8"))
 
+    def search_v3(self, q: str = "", modality: str = "", category: str = "", dataset_kind: str = "",
+                  limit: int = 20, offset: int = 0) -> dict:
+        return self.json("POST", self._ws_v3("/search"), {
+            "q": q, "modality": modality, "category": category,
+            "dataset_kind": dataset_kind, "limit": limit, "offset": offset,
+        })
+
+    def stream_batches(self, slug_or_id: str | int, ref: str = "main", num_shards: int = 1,
+                       shard_id: int = 0, cursor: int = 0, batch_size: int = 256,
+                       seed: int = 0, epoch: int = 0) -> dict:
+        did = slug_or_id if isinstance(slug_or_id, int) else self.dataset(slug_or_id).id
+        return self.json("POST", self._ws_v3(f"/datasets/{did}/refs/{parse.quote(str(ref), safe='')}/stream-batches"), {
+            "num_shards": num_shards, "shard_id": shard_id, "cursor": cursor,
+            "batch_size": batch_size, "seed": seed, "epoch": epoch,
+        })
+
+    def mcp_call(self, payload: dict) -> tuple[int, dict]:
+        status, raw, _ = self.request_raw(
+            "POST", "/api/v3/mcp", body=payload,
+            headers={"MCP-Protocol-Version": "2025-11-25"},
+            allow_refresh=False,
+        )
+        return status, (json.loads(raw.decode("utf-8")) if raw else {})
+
     # --- AI Data Governance Extension APIs ---
     def governance_providers(self) -> list:
         return self.json("GET", self._ws("/ai/governance/providers"))
@@ -950,3 +974,32 @@ class SnapshotRef:
     @staticmethod
     def verify(local_dir: str | Path) -> dict:
         return verify_receipt_dir(local_dir)
+
+    def iter_batches(self, num_shards: int = 1, shard_id: int = 0, cursor: int = 0,
+                     batch_size: int = 256, seed: int = 0, epoch: int = 0):
+        cur = cursor
+        while True:
+            page = self.client.stream_batches(
+                self.dataset_id, ref=str(self.revision_id),
+                num_shards=num_shards, shard_id=shard_id,
+                cursor=cur, batch_size=batch_size, seed=seed, epoch=epoch,
+            )
+            rows = page.get("rows") or []
+            if rows:
+                yield rows
+            if not page.get("has_more") or not rows:
+                break
+            cur = int(page.get("next_cursor", cur))
+
+    def to_arrow_batches(self, **kwargs):
+        from .train import to_arrow_batches as _to_arrow
+        return _to_arrow(lambda: self.iter_batches(**kwargs))
+
+    def to_pytorch_dataset(self, **kwargs):
+        from .train import to_pytorch_dataset as _to_pt
+        return _to_pt(lambda **kw: self.client.stream_batches(self.dataset_id, ref=str(self.revision_id), **kw), **kwargs)
+
+    def lock(self, path: str | Path = "dataset_lock.json") -> dict:
+        from .train import write_dataset_lock
+        page = self.client.stream_batches(self.dataset_id, ref=str(self.revision_id), batch_size=1)
+        return write_dataset_lock(path, page)

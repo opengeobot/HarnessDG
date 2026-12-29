@@ -76,7 +76,7 @@ class SdkTest(unittest.TestCase):
     def test_v21_ai_methods_and_cli_help(self):
         import harnessdg_sdk
         from harnessdg_sdk.client import Client
-        self.assertEqual(harnessdg_sdk.__version__, "2.3.0")
+        self.assertEqual(harnessdg_sdk.__version__, "3.0.0")
         for method in [
             "dict_options", "suggest_slug", "create_dataset",
             "ai_context", "ai_catalog", "ai_profile", "ai_query", "lineage",
@@ -218,8 +218,69 @@ class SdkTest(unittest.TestCase):
             "list_share_views", "create_share_view", "revoke_share_view",
             "list_tokens", "create_token", "revoke_token",
             "share_query", "share_accept_dua", "contrib_create_session",
+            "search_v3", "stream_batches", "mcp_call",
         ]:
             self.assertTrue(callable(getattr(Client, method)), f"missing V3 SDK method {method}")
+
+    def test_ddp_joint_sharding_zero_dup_zero_miss_and_cursor_resume(self):
+        from harnessdg_sdk.train import ShardedDatasetIterable, write_dataset_lock, REPRODUCIBILITY_DISCLAIMER
+        all_rows = [{"id": i, "val": f"r{i}"} for i in range(25)]
+
+        def fetch_batch(num_shards, shard_id, cursor, batch_size, seed, epoch):
+            shard = [r for idx, r in enumerate(all_rows) if idx % num_shards == shard_id]
+            sl = shard[cursor:cursor + batch_size]
+            nxt = cursor + len(sl)
+            return {"rows": sl, "next_cursor": nxt, "has_more": nxt < len(shard)}
+
+        seen = []
+        for rank in range(2):
+            for worker in range(2):
+                it = ShardedDatasetIterable(fetch_batch, global_rank=rank, world_size=2,
+                                            worker_id=worker, num_workers=2, batch_size=3)
+                seen.extend([r["id"] for r in it])
+        self.assertEqual(len(seen), 25)
+        self.assertEqual(set(seen), set(range(25)))
+
+        # Mid-epoch checkpoint & resume
+        it1 = ShardedDatasetIterable(fetch_batch, global_rank=0, world_size=2, worker_id=0, num_workers=1, batch_size=2)
+        gen = iter(it1)
+        head = [next(gen)["id"], next(gen)["id"], next(gen)["id"]]
+        ckpt = it1.state_dict()
+        it2 = ShardedDatasetIterable(fetch_batch)
+        it2.load_state_dict(ckpt)
+        tail = [r["id"] for r in it2]
+        full = [r["id"] for r in ShardedDatasetIterable(fetch_batch, global_rank=0, world_size=2, worker_id=0, num_workers=1, batch_size=2)]
+        self.assertEqual(head + tail, full)
+
+        with TemporaryDirectory() as tmp:
+            lock = write_dataset_lock(Path(tmp) / "dataset_lock.json", {
+                "dataset_id": 1, "revision_id": 2, "commit_digest": "abc",
+            })
+            self.assertEqual(lock["commit_digest"], "abc")
+            self.assertEqual(lock["reproducibility_disclaimer"], REPRODUCIBILITY_DISCLAIMER)
+
+    def test_hdg_mcp_stdio_bridge(self):
+        import io
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from harnessdg_sdk import cli
+        fake_in = io.StringIO(
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}) + "\n"
+            + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
+        )
+        fake_out = io.StringIO()
+        def fake_mcp_call(self, payload):
+            if payload.get("method", "").startswith("notifications/"):
+                return 202, {}
+            return 200, {"jsonrpc": "2.0", "id": payload["id"], "result": {"protocolVersion": "2025-11-25"}}
+        with patch.object(cli.Client, "mcp_call", fake_mcp_call), \
+             patch.object(cli.sys, "stdin", fake_in), \
+             patch.object(cli.sys, "stdout", fake_out):
+            rc = cli.cmd_mcp_bridge(SimpleNamespace(server="http://127.0.0.1:52023", token="hdg_pat_x"))
+        self.assertEqual(rc, 0)
+        lines = [ln for ln in fake_out.getvalue().splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0])["result"]["protocolVersion"], "2025-11-25")
 
 
 if __name__ == "__main__":

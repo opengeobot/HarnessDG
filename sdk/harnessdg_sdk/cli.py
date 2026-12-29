@@ -243,6 +243,29 @@ def cmd_v3(args):
         _emit(c.json("GET", c._ws("/transfers")), as_json)
     elif args.cmd == "contrib":
         _emit(c.contrib_create_session(args.token, title=args.title or ""), as_json)
+    elif args.cmd == "search":
+        _emit(c.search_v3(q=args.q, modality=args.modality or "", category=args.category or "", limit=args.limit), as_json)
+    return EXIT_OK
+
+
+def cmd_mcp_bridge(args):
+    """Stdio-to-HTTP bridge for MCP 2025-11-25 (/api/v3/mcp)."""
+    c = Client(args.server, 0, access_token=args.token or "")
+    for line in sys.stdin:
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            payload = json.loads(raw)
+        except Exception as exc:
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}) + "\n")
+            sys.stdout.flush()
+            continue
+        status, resp = c.mcp_call(payload)
+        if status == 202 or not resp:
+            continue
+        sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
     return EXIT_OK
 
 
@@ -411,9 +434,21 @@ def main(argv=None):
     p_ctb.add_argument("--token", required=True)
     p_ctb.add_argument("--title", default="")
 
+    p_srch = sub.add_parser("search", parents=[ai_common], help="V3 ACL-filtered hybrid search")
+    p_srch.add_argument("q")
+    p_srch.add_argument("--modality", default="")
+    p_srch.add_argument("--category", default="")
+    p_srch.add_argument("--limit", type=int, default=20)
+
+    p_mcp = sub.add_parser("mcp", help="Stdio-to-HTTP bridge for MCP 2025-11-25")
+    p_mcp.add_argument("--server", required=True)
+    p_mcp.add_argument("--token", required=True)
+
     args = parser.parse_args(argv)
     try:
-        if args.cmd in ("branch", "tag", "mr", "quality", "token", "share", "transfer", "contrib"):
+        if args.cmd == "mcp":
+            return sys.exit(cmd_mcp_bridge(args))
+        if args.cmd in ("branch", "tag", "mr", "quality", "token", "share", "transfer", "contrib", "search"):
             return sys.exit(cmd_v3(args))
         if args.cmd == "ai":
             return sys.exit(cmd_ai(args))

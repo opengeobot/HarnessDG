@@ -140,4 +140,12 @@ public class V3BranchController {
             @RequestParam(defaultValue = "5") int depth) {
         return branches.getMultiHopLineage(actor, wid, did, depth);
     }
+
+    @PostMapping("/refs/{ref}/stream-batches")
+    public Map<String, Object> streamBatches(
+            @RequestAttribute(Principal.ATTR) Principal actor,
+            @PathVariable long wid, @PathVariable long did, @PathVariable String ref,
+            @RequestBody(required = false) Map<String, Object> body) {
+        return branches.streamBatches(actor, wid, did, ref, body == null ? Map.of() : body);
+    }
 }

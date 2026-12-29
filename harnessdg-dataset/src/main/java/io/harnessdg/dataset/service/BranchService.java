@@ -6,8 +6,10 @@ import io.harnessdg.common.exception.ApiError;
 import io.harnessdg.common.model.Principal;
 import io.harnessdg.common.service.AuditService;
 import io.harnessdg.common.service.CasService;
+import io.harnessdg.common.spi.StructuredRowReader;
 import io.harnessdg.dataset.repository.BranchAndMrRepository;
 import io.harnessdg.dataset.repository.DatasetRepository;
+import com.fasterxml.jackson.core.type.TypeReference;
 import java.util.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,11 +24,14 @@ public class BranchService {
     private final CasService cas;
     private final QualityGateService qualityGate;
     private final TransferService transfers;
+    private final DatasetService datasets;
+    private final StructuredRowReader rowReader;
     private final ObjectMapper mapper;
 
     public BranchService(BranchAndMrRepository repo, DatasetRepository datasetRepo, AuthService auth,
                          AuditService audit, CasService cas, QualityGateService qualityGate,
-                         TransferService transfers, ObjectMapper mapper) {
+                         TransferService transfers, DatasetService datasets,
+                         StructuredRowReader rowReader, ObjectMapper mapper) {
         this.repo = repo;
         this.datasetRepo = datasetRepo;
         this.auth = auth;
@@ -34,6 +39,8 @@ public class BranchService {
         this.cas = cas;
         this.qualityGate = qualityGate;
         this.transfers = transfers;
+        this.datasets = datasets;
+        this.rowReader = rowReader;
         this.mapper = mapper;
     }
 
@@ -229,6 +236,122 @@ public class BranchService {
                 "upstream", upstream,
                 "downstream", downstream
         );
+    }
+
+    public Map<String, Object> streamBatches(Principal actor, long wid, long did, String ref, Map<String, Object> body) {
+        Set<String> roles = auth.requireWorkspaceMember(actor, wid);
+        if (!datasets.canSeeDrafts(roles) && !roles.contains("reader")) {
+            throw new ApiError(403, "FORBIDDEN", "当前角色无权读取业务数据集");
+        }
+        auth.assertDatasetAcl(actor, wid, did, "READ");
+        datasets.assertNoWithdrawnDirectUpstream(wid, did);
+        var ds = repo.findDataset(wid, did);
+        if (Boolean.TRUE.equals(ds.get("archived"))) {
+            throw new ApiError(409, "DATASET_ARCHIVED", "数据集已归档");
+        }
+        boolean showWorking = datasets.canSeeDrafts(roles);
+        Map<String, Object> rev = resolveRef(did, ref, showWorking);
+        long rid = ((Number) rev.get("id")).longValue();
+        for (var f : datasetRepo.listManifest(rid, "", "", "")) {
+            cas.assertNotCorrupt(wid, Objects.toString(f.get("sha256"), "").strip());
+        }
+
+        int numShards = body.get("num_shards") instanceof Number n ? Math.max(1, n.intValue()) : 1;
+        int shardId = body.get("shard_id") instanceof Number n ? n.intValue() : 0;
+        check(shardId >= 0 && shardId < numShards, "shard_id 越界");
+        int cursor = body.get("cursor") instanceof Number n ? Math.max(0, n.intValue()) : 0;
+        int batchSize = body.get("batch_size") instanceof Number n ? Math.max(1, Math.min(2000, n.intValue())) : 256;
+        long seed = body.get("seed") instanceof Number n ? n.longValue() : 0L;
+        int epoch = body.get("epoch") instanceof Number n ? n.intValue() : 0;
+
+        List<Map<String, Object>> shardRows = new ArrayList<>();
+        long[] idx = {0L};
+        rowReader.streamRevisionRows(rid, 500, jsonLine -> {
+            long cur = idx[0]++;
+            if (cur % numShards == shardId) {
+                try {
+                    shardRows.add(mapper.readValue(jsonLine, new TypeReference<>() {}));
+                } catch (Exception ignored) {}
+            }
+        });
+        if (seed != 0L || epoch != 0) {
+            Collections.shuffle(shardRows, new Random(seed ^ (epoch * 0x9E3779B97F4A7C15L) ^ (shardId * 31L)));
+        }
+        int totalShardRows = shardRows.size();
+        int end = Math.min(totalShardRows, cursor + batchSize);
+        List<Map<String, Object>> slice = cursor >= totalShardRows ? List.of() : shardRows.subList(cursor, end);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("dataset_id", did);
+        out.put("revision_id", rid);
+        out.put("number", rev.get("number"));
+        out.put("commit_digest", Objects.toString(rev.get("commit_digest"), "").strip());
+        out.put("manifest_digest", Objects.toString(rev.get("manifest_digest"), "").strip());
+        out.put("spec_digest", Objects.toString(rev.get("spec_digest"), "").strip());
+        out.put("rule_version", QualityGateService.RULE_VERSION);
+        out.put("shard_id", shardId);
+        out.put("num_shards", numShards);
+        out.put("cursor", cursor);
+        out.put("next_cursor", end);
+        out.put("total_shard_rows", totalShardRows);
+        out.put("has_more", end < totalShardRows);
+        out.put("rows", slice);
+        return out;
+    }
+
+    private Map<String, Object> resolveRef(long did, String rawRef, boolean showWorking) {
+        String ref = rawRef == null ? "" : rawRef.strip();
+        if (ref.isEmpty() || "main".equals(ref)) {
+            var main = repo.findDefaultBranch(did);
+            Long hid = main.get("head_revision_id") instanceof Number n ? n.longValue() : null;
+            if (hid == null) throw new ApiError(404, "NOT_FOUND", "默认分支暂无已发布版本");
+            return repo.findRevision(did, hid);
+        }
+        // Tag lookup
+        var tagOpt = repo.findTagByName(did, ref);
+        if (tagOpt.isPresent()) {
+            var tag = tagOpt.get();
+            if ("WITHDRAWN".equals(String.valueOf(tag.get("revision_state")))) {
+                throw new ApiError(409, "REVISION_WITHDRAWN", "标签指向的修订已撤回：" + ref);
+            }
+            return repo.findRevision(did, ((Number) tag.get("revision_id")).longValue());
+        }
+        // Branch lookup
+        var brOpt = repo.findBranchByName(did, ref);
+        if (brOpt.isPresent()) {
+            var br = brOpt.get();
+            if (Boolean.TRUE.equals(br.get("is_contrib")) && !showWorking) {
+                throw new ApiError(403, "FORBIDDEN", "无权读取隔离投稿分支");
+            }
+            Long hid = br.get("head_revision_id") instanceof Number n ? n.longValue() : null;
+            if (hid == null) throw new ApiError(404, "NOT_FOUND", "分支暂无已发布版本：" + ref);
+            return repo.findRevision(did, hid);
+        }
+        // v<N> version number
+        if (ref.matches("v\\d+")) {
+            int num = Integer.parseInt(ref.substring(1));
+            var main = repo.findDefaultBranch(did);
+            for (var r : repo.listBranchRevisions(did, ((Number) main.get("id")).longValue(), showWorking)) {
+                if (((Number) r.get("number")).intValue() == num) {
+                    if ("WITHDRAWN".equals(String.valueOf(r.get("state")))) {
+                        throw new ApiError(409, "REVISION_WITHDRAWN", "修订已撤回：" + ref);
+                    }
+                    return repo.findRevision(did, ((Number) r.get("id")).longValue());
+                }
+            }
+        }
+        // numeric revision id
+        if (ref.matches("\\d+")) {
+            var rev = repo.findRevision(did, Long.parseLong(ref));
+            if ("WITHDRAWN".equals(String.valueOf(rev.get("state")))) {
+                throw new ApiError(409, "REVISION_WITHDRAWN", "修订已撤回：" + ref);
+            }
+            if (!showWorking && !"PUBLISHED".equals(String.valueOf(rev.get("state")))) {
+                throw new ApiError(403, "FORBIDDEN", "无权读取未发布修订");
+            }
+            return rev;
+        }
+        throw new ApiError(404, "NOT_FOUND", "无法解析引用：" + ref);
     }
 
     private String toJson(Object o) {
