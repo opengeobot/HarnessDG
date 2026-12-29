@@ -130,4 +130,73 @@ class MultimodalEtlTest {
         assertEquals("30", merged.records().get(0).get("age"));
         assertEquals("F", merged.records().get(0).get("sex"));
     }
+
+    @Test
+    void multimodalJsonlHasUniformKeysFitsRowByteLimitAndPassesWorker() throws Exception {
+        var mapper = new ObjectMapper();
+        var exec = newExecutor();
+        var extractor = mock(io.harnessdg.ai.etl.MultimodalExtractor.class);
+        var planner = mock(EtlPipelinePlanner.class);
+        var provider = new io.harnessdg.ai.provider.MultimodalEtlProvider(extractor, planner, exec, mapper);
+
+        UUID imgId = UUID.randomUUID();
+        UUID txtId = UUID.randomUUID();
+        String hugeText = "受试者临床观测记录_".repeat(5000); // > 100 KiB UTF-8
+        var assets = List.of(
+                new SourceAsset(imgId, "default", "train", "inbody.jpg", "image", "image", "S1", "k1", "sha-1", 1024, 0,
+                        Map.of("width", 1640, "height", 2310, "format", "jpeg")),
+                new SourceAsset(txtId, "default", "train", "report.txt", "text", "text", "S1", "k2", "sha-2", hugeText.length(), 0, Map.of())
+        );
+        var records = List.<Map<String, Object>>of(
+                new LinkedHashMap<>(Map.of("_modality", "image", "_asset_id", imgId.toString(), "_source_path", "inbody.jpg",
+                        "sample_id", "S1", "width", 1640, "height", 2310, "format", "jpeg", "aspect_ratio", 1.41, "is_corrupted", false)),
+                new LinkedHashMap<>(Map.of("_modality", "text", "_asset_id", txtId.toString(), "_source_path", "report.txt",
+                        "sample_id", "S1", "content", hugeText, "char_count", hugeText.length())),
+                new LinkedHashMap<>(Map.of("_modality", "tabular", "subject_id", "GYLH258", "age", "39", "pfc_integral", "2.36"))
+        );
+        when(extractor.extract(anyList(), eq(false))).thenReturn(
+                new io.harnessdg.ai.etl.MultimodalExtractor.ExtractionResult(
+                        List.of("image", "text", "tabular"), records, assets, Map.of("modalities", List.of("image", "text", "tabular"))));
+
+        var ctx = new io.harnessdg.ai.spi.AiGovernanceProvider.GovernanceContext(
+                UUID.randomUUID(), "G-TEST01", "DERIVED_DATASET", "多模态JSONL测试", "", "",
+                Map.of(), List.of(), "", Map.of(), Map.of(), 1L,
+                List.of(EtlOperatorCatalog.step("s1", "clean_text", "清洗", Map.of("trim", true))),
+                "jsonl", Map.of());
+        var res = provider.execute(ctx);
+        assertEquals("jsonl", res.outputFormat());
+        String jsonl = new String(res.csvBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        String[] lines = jsonl.strip().split("\\n");
+        assertEquals(3, lines.length);
+
+        Set<String> expectedKeys = null;
+        for (String line : lines) {
+            assertTrue(line.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 65536,
+                    "row exceeds 64 KiB limit: " + line.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> row = mapper.readValue(line, Map.class);
+            if (expectedKeys == null) expectedKeys = row.keySet();
+            else assertEquals(expectedKeys, row.keySet(), "all JSONL lines must have identical key sets");
+        }
+
+        // Verify with real worker/inspect_file.py
+        java.nio.file.Path tmpIn = java.nio.file.Files.createTempFile("mm-test-", ".jsonl");
+        java.nio.file.Path tmpOut = java.nio.file.Files.createTempFile("mm-out-", ".jsonl");
+        try {
+            java.nio.file.Files.write(tmpIn, res.csvBytes());
+            java.nio.file.Path workerPath = java.nio.file.Path.of("../worker/inspect_file.py").toAbsolutePath().normalize();
+            Process p = new ProcessBuilder("python3", "-I", workerPath.toString(),
+                    "--mode", "structured", "--input", tmpIn.toString(), "--kind", "jsonl", "--out", tmpOut.toString())
+                    .start();
+            String stdout = new String(p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(0, p.waitFor());
+            @SuppressWarnings("unchecked")
+            Map<String, Object> wres = mapper.readValue(stdout, Map.class);
+            assertNull(wres.get("error"), "worker rejected JSONL: " + wres);
+            assertEquals(3, ((Number) wres.get("rows")).intValue());
+        } finally {
+            java.nio.file.Files.deleteIfExists(tmpIn);
+            java.nio.file.Files.deleteIfExists(tmpOut);
+        }
+    }
 }

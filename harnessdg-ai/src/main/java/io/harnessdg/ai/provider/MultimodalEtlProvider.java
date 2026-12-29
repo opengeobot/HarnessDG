@@ -88,7 +88,10 @@ public class MultimodalEtlProvider implements AiGovernanceProvider {
                 headers.add("_modality");
                 headers.add("_source_dataset");
             }
-            outputBytes = GovernanceCsvSupport.rowsToCsv(new ArrayList<>(headers), exec.records());
+            List<Map<String, Object>> safeRows = exec.records().stream()
+                    .map(this::ensureRowWithinByteLimit)
+                    .toList();
+            outputBytes = GovernanceCsvSupport.rowsToCsv(new ArrayList<>(headers), safeRows);
             filename = "curated_" + (ctx.masterDomain().isEmpty() ? "dataset" : ctx.masterDomain()) + ".csv";
         }
 
@@ -128,14 +131,69 @@ public class MultimodalEtlProvider implements AiGovernanceProvider {
                 outFmt, afterScore, qualityReport, exec.curatedAssets());
     }
 
+    private static final int MAX_SERIALIZED_ROW_BYTES = 60 * 1024;
+    private static final String TRUNCATED_SUFFIX = "…[truncated]";
+
     private byte[] toJsonlBytes(List<Map<String, Object>> records) {
+        if (records.isEmpty()) return new byte[0];
+        Set<String> unionKeys = new LinkedHashSet<>();
+        for (var r : records) {
+            unionKeys.addAll(r.keySet());
+        }
         StringBuilder sb = new StringBuilder();
         for (var r : records) {
+            Map<String, Object> aligned = new LinkedHashMap<>();
+            for (String k : unionKeys) {
+                aligned.put(k, r.get(k));
+            }
+            Map<String, Object> safe = ensureRowWithinByteLimit(aligned);
             try {
-                sb.append(mapper.writeValueAsString(r)).append('\n');
+                sb.append(mapper.writeValueAsString(safe)).append('\n');
             } catch (Exception ignored) {}
         }
         return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private Map<String, Object> ensureRowWithinByteLimit(Map<String, Object> row) {
+        try {
+            byte[] encoded = mapper.writeValueAsBytes(row);
+            if (encoded.length <= MAX_SERIALIZED_ROW_BYTES) {
+                return row;
+            }
+            Map<String, Object> copy = new LinkedHashMap<>(row);
+            int guard = 0;
+            while (guard++ < 32) {
+                encoded = mapper.writeValueAsBytes(copy);
+                if (encoded.length <= MAX_SERIALIZED_ROW_BYTES) break;
+                int excess = encoded.length - MAX_SERIALIZED_ROW_BYTES;
+                String longestKey = null;
+                int longestBytes = 0;
+                for (var e : copy.entrySet()) {
+                    if (e.getValue() instanceof String s) {
+                        int blen = s.getBytes(StandardCharsets.UTF_8).length;
+                        if (blen > longestBytes) {
+                            longestBytes = blen;
+                            longestKey = e.getKey();
+                        }
+                    }
+                }
+                if (longestKey == null || longestBytes <= 64) break;
+                String cur = (String) copy.get(longestKey);
+                int targetBytes = Math.max(32, longestBytes - excess - 256);
+                copy.put(longestKey, truncateUtf8(cur, targetBytes) + TRUNCATED_SUFFIX);
+            }
+            return copy;
+        } catch (Exception ex) {
+            return row;
+        }
+    }
+
+    private static String truncateUtf8(String s, int maxBytes) {
+        byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length <= maxBytes) return s;
+        int end = maxBytes;
+        while (end > 0 && (bytes[end] & 0xC0) == 0x80) end--;
+        return new String(bytes, 0, end, StandardCharsets.UTF_8);
     }
 
     private String buildReport(GovernanceContext ctx, MultimodalExtractor.ExtractionResult extracted,

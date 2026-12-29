@@ -100,7 +100,9 @@ function PreviewModal({
     }
   }, [basePath, file.kind, file.path, file.row_count, page])
 
-  const fields = Object.keys(table?.rows[0] || {})
+  const fields = Array.from(
+    new Set((table?.rows || []).flatMap((r) => Object.keys(r || {}))),
+  )
   const fail = () => setError('浏览器无法预览该格式，请下载原件查看。')
 
   return (

@@ -538,18 +538,30 @@ public class AiGovernanceService {
 
             String outKind = "jsonl".equalsIgnoreCase(res.outputFormat()) ? "jsonl" : "csv";
             byte[] outBytes = res.csvBytes();
-            StorageService.StoredObject stored = store.storeDirect(wid, new ByteArrayInputStream(outBytes), outBytes.length);
-            Path rawPath = store.resolveVerified(stored.storageKey(), stored.sha256());
-            repo.insertAsset(stored.assetId(), wid, stored.storageKey(), stored.sha256(), stored.bytes(), outKind);
-
-            var inspected = worker.inspectStructuredAndStageRows(stored.assetId(), rawPath, outKind, "{}", "", null);
-            int rows = inspected.error() == null ? inspected.rows() : 0;
-            int missing = inspected.error() == null ? inspected.missing() : 0;
-            int dup = inspected.error() == null ? inspected.duplicates() : 0;
-            repo.updateAssetCounts(stored.assetId(), rows, missing, dup);
-
+            int expectedRows = res.summary().get("output_rows") instanceof Number n ? n.intValue() : 0;
+            StorageService.StoredObject stored = null;
+            int rows = 0, missing = 0, dup = 0;
             String entryPath = "governed/" + res.filename();
-            repo.upsertGovernedEntry(targetRid, stored.assetId(), entryPath, outKind);
+            if (outBytes.length > 0) {
+                stored = store.storeDirect(wid, new ByteArrayInputStream(outBytes), outBytes.length);
+                Path rawPath = store.resolveVerified(stored.storageKey(), stored.sha256());
+                repo.insertAsset(stored.assetId(), wid, stored.storageKey(), stored.sha256(), stored.bytes(), outKind);
+
+                var inspected = worker.inspectStructuredAndStageRows(stored.assetId(), rawPath, outKind, "{}", "", null);
+                if (inspected.error() != null) {
+                    if (expectedRows > 0) {
+                        throw new ApiError(422, "OUTPUT_STAGE_ERROR", "治理产物入库校验失败：" + inspected.error());
+                    }
+                } else {
+                    rows = inspected.rows();
+                    missing = inspected.missing();
+                    dup = inspected.duplicates();
+                }
+                repo.updateAssetCounts(stored.assetId(), rows, missing, dup);
+                repo.upsertGovernedEntry(targetRid, stored.assetId(), entryPath, outKind);
+            } else if (expectedRows > 0) {
+                throw new ApiError(422, "OUTPUT_STAGE_ERROR", "治理产物为空，但任务声明输出 " + expectedRows + " 行");
+            }
 
             // Zero-copy link curated non-tabular multimodal assets into target dataset revision
             if (res.curatedAssets() != null) {
@@ -568,10 +580,10 @@ public class AiGovernanceService {
             }
 
             Map<String, Object> summary = new LinkedHashMap<>(res.summary());
-            summary.put("asset_id", stored.assetId().toString());
-            summary.put("output_path", entryPath);
+            summary.put("asset_id", stored == null ? "" : stored.assetId().toString());
+            summary.put("output_path", stored == null ? "" : entryPath);
             summary.put("output_rows", rows);
-            summary.put("output_bytes", stored.bytes());
+            summary.put("output_bytes", stored == null ? 0L : stored.bytes());
             summary.put("manifest_digest", newDigest);
 
             String qReportJson = worker.toJson(res.qualityReport() == null ? Map.of() : res.qualityReport());
