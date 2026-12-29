@@ -247,6 +247,16 @@ export function EtlStudio({
     setError('')
     try {
       const selModel = publishedModels.find((m) => String(m.published_version_id) === modelVerId)
+      const mods = inspection?.modalities || ['tabular']
+      const modMap: Record<string, string> = {
+        tabular: '表格',
+        image: '图像',
+        text: '文本',
+        audio: '音频',
+        video: '视频',
+        binary: '多模态',
+      }
+      const computedModality = mods.length >= 2 ? '多模态' : modMap[mods[0]] || '表格'
       const created = await api<GovernanceJob>(`/workspaces/${workspaceId}/ai/governance/jobs`, 'POST', {
         job_type: jobType,
         name: targetName.trim(),
@@ -254,13 +264,14 @@ export function EtlStudio({
         provider_key: 'multimodal_etl_engine',
         skill_id: skillId ? Number(skillId) : null,
         source_inputs: selectedDs.map((dataset_id) => ({ dataset_id })),
-        source_modalities: inspection?.modalities || ['tabular'],
+        source_modalities: mods,
         etl_steps: etlSteps,
         output_format: outputFormat,
         master_model_version_id: jobType === 'MASTER_DATA' && modelVerId ? Number(modelVerId) : null,
         master_domain: jobType === 'MASTER_DATA' ? selModel?.master_domain || 'subject' : '',
         entity_key_field: jobType === 'MASTER_DATA' ? selModel?.entity_key_field || 'subject_id' : '',
         target_title: targetName.trim(),
+        target_modality: computedModality,
         target_category: jobType === 'MASTER_DATA' ? '主题主数据' : targetCategory,
         ai_prompt: userGoal,
         auto_run: true,
