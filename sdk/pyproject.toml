@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "harnessdg-sdk"
+version = "2.0.0"
+description = "HarnessDG V2.0 Python SDK and hdg CLI"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+hdg = "harnessdg_sdk.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["harnessdg_sdk*"]

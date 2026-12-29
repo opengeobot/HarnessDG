@@ -20,7 +20,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.backend
-    image: harnessdg-backend:0.1.0
+    image: harnessdg-backend:2.0.0
     restart: unless-stopped
     depends_on:
       postgres:
@@ -31,7 +31,10 @@ services:
       DG_JDBC: ${DG_JDBC:-jdbc:postgresql://postgres:5432/harnessdg}
       DG_USER: ${DG_USER:-harnessdg}
       DG_PASSWORD: ${DG_PASSWORD:?Run ./start.sh or configure .env first}
-      DG_KEYS: ${DG_KEYS:?Run ./start.sh or configure .env first}
+      DG_BOOTSTRAP_ADMIN_USER: ${DG_BOOTSTRAP_ADMIN_USER:-}
+      DG_BOOTSTRAP_ADMIN_PASSWORD: ${DG_BOOTSTRAP_ADMIN_PASSWORD:-}
+      DG_BOOTSTRAP_ADMIN_NAME: ${DG_BOOTSTRAP_ADMIN_NAME:-平台管理员}
+      DG_COOKIE_SECURE: ${DG_COOKIE_SECURE:-false}
       DG_ROOT: /data
       DG_WORKER: /app/worker/inspect_file.py
     volumes:
@@ -42,7 +45,7 @@ services:
           "CMD",
           "python3",
           "-c",
-          "import urllib.request, urllib.error, sys\ntry:\n  urllib.request.urlopen('http://127.0.0.1:8080/api/me', timeout=3)\nexcept urllib.error.HTTPError as e:\n  sys.exit(0 if e.code == 401 else 1)\nexcept Exception:\n  sys.exit(1)",
+          "import urllib.request, urllib.error, sys\ntry:\n  urllib.request.urlopen('http://127.0.0.1:8080/api/v2/me', timeout=3)\nexcept urllib.error.HTTPError as e:\n  sys.exit(0 if e.code == 401 else 1)\nexcept Exception:\n  sys.exit(1)",
         ]
       interval: 5s
       timeout: 5s
@@ -53,7 +56,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.web
-    image: harnessdg-web:0.1.0
+    image: harnessdg-web:2.0.0
     restart: unless-stopped
     depends_on:
       backend:

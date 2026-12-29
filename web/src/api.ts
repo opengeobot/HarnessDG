@@ -1,52 +1,179 @@
-export type Actor = { name: string; role: 'editor' | 'reviewer' | 'reader' }
-export type Version = { id: number; number: number; state: 'DRAFT' | 'REVIEW' | 'PUBLISHED' }
-export type Metadata = {
-  title: string
+export type UserInfo = {
+  id: number
+  username: string
+  display_name: string
+  is_platform_admin: boolean
+  client_type?: string
+}
+
+export type WorkspaceRole = 'dict_admin' | 'editor' | 'reviewer' | 'reader'
+
+export type Workspace = {
+  id: number
+  code: string
+  name: string
+  description: string
+  roles: WorkspaceRole[]
+}
+
+export type MeResponse = {
+  user: UserInfo
+  workspaces: Workspace[]
+  csrf_token: string
+}
+
+export type RevisionSummary = {
+  id: number
+  number: number
+  state: 'DRAFT' | 'REVIEW' | 'PUBLISHED' | 'WITHDRAWN'
+  generation: number
+  parent_revision_id?: number | null
+}
+
+export type Card = {
+  id: number
+  dataset_id: number
+  workspace_id: number
   slug: string
+  owner_name: string
+  owner_id?: number
+  archived: boolean
+  default_revision_id?: number | null
+  number: number
+  state: 'DRAFT' | 'REVIEW' | 'PUBLISHED' | 'WITHDRAWN'
+  generation: number
+  title: string
   modality: string
   task: string
   summary: string
-  license: string
   source: string
+  license: string
   tags: string
+  note: string
+  change_summary: string
+  withdraw_reason: string
+  spec_digest: string
+  manifest_digest: string
+  schema_version_id?: number | null
+  spec_snapshot?: Record<string, unknown>
+  updated_at: string
+  files: number
+  bytes: number
+  rows: number
+  missing_rows: number
+  duplicate_rows: number
+  samples: number
+  published_number?: number | null
+  published_revision_id?: number | null
 }
-export type Card = Metadata &
-  Version & {
-    owner_name: string
-    dataset_id: number
-    archived: boolean
-    updated_at: string
-    note: string
-    files: number
-    bytes: number
-    rows: number
-    missing_rows: number
-    duplicate_rows: number
-  }
+
 export type Asset = {
+  entry_id: number
   id: string
   filename: string
+  path: string
+  modality: string
   kind: string
   subset: string
   split: string
+  sample_id: string
+  batch_code?: string | null
   sha256: string
   bytes: number
   row_count: number
   missing_rows: number
   duplicate_rows: number
+  metadata?: Record<string, unknown>
 }
-export type Detail = { card: Card; versions: Version[]; files: Asset[]; blockers: string[] }
-export type Event = {
+
+export type Batch = {
+  id: number
+  code: string
+  source_label: string
+  new_generation: number
+  file_count: number
+  row_count: number
+  sample_count: number
+  total_bytes: number
+  manifest_digest: string
+  created_at: string
+}
+
+export type RevisionDetail = {
+  card: Card
+  versions: RevisionSummary[]
+  files: Asset[]
+  blockers: string[]
+  batches: Batch[]
+}
+
+export type DiffResult = {
+  target_revision_id: number
+  target_number: number
+  target_state: string
+  base_revision_id?: number | null
+  added_count: number
+  replaced_count: number
+  removed_count: number
+  blocker_count: number
+  blockers: string[]
+  added: Asset[]
+  replaced: Asset[]
+  removed: Asset[]
+  spec_digest: string
+  change_summary: string
+  sample_count: number
+  row_count: number
+}
+
+export type AuditEvent = {
   id: number
   actor: string
-  slug: string
-  number: number | null
+  client_type?: string
+  slug?: string | null
+  number?: number | null
   action: string
+  resource_type?: string
+  outcome?: string
+  request_id?: string
   detail: string
   happened_at: string
 }
-export const roles = { editor: '数据编辑', reviewer: '审核员', reader: '数据读者' }
-export const states = { DRAFT: '草稿', REVIEW: '待审核', PUBLISHED: '已发布' }
+
+export const roleLabels: Record<string, string> = {
+  dict_admin: '字典管理员',
+  editor: '数据编辑',
+  reviewer: '审核员',
+  reader: '数据读者',
+  platform_admin: '平台超级管理员',
+}
+
+export const states: Record<string, string> = {
+  DRAFT: '草稿',
+  REVIEW: '待审核',
+  PUBLISHED: '已发布',
+  WITHDRAWN: '已撤回',
+  ACTIVE: '正常',
+  PENDING: '待激活',
+  LOCKED: '已锁定',
+  DISABLED: '已停用',
+}
+
+export const taskStates: Record<string, string> = {
+  PREFLIGHT: '预检中',
+  PENDING_CONFIRM: '待确认',
+  TRANSFERRING: '传输中',
+  PAUSED: '已暂停',
+  UPLOADED: '已传完',
+  VERIFYING: '校验中',
+  INGESTING: '登记中',
+  INGESTED: '已入湖',
+  FAILED: '失败',
+  CONFLICT: '冲突',
+  CANCELLED: '已取消',
+  EXPIRED: '已过期',
+}
+
 export const actions: Record<string, string> = {
   create: '创建数据集',
   edit: '编辑卡片',
@@ -56,54 +183,120 @@ export const actions: Record<string, string> = {
   publish: '审核发布',
   reject: '退回修改',
   fork: '派生新版本',
+  rollback_fork: '历史回退派生',
+  withdraw: '撤回版本',
   archive: '归档',
   restore: '恢复',
   access: '读取原件',
   preview: '预览记录',
+  client_verify: '客户端校验',
+  batch_ingest: '批次入湖',
+  transfer_create: '创建传输任务',
+  transfer_cancel: '取消传输任务',
+  spec_upgrade: '升级规范快照',
+  dict_create: '创建字典',
+  dict_fork: '派生字典草稿',
+  dict_items_save: '维护字典项',
+  dict_publish: '发布字典版本',
+  field_create: '创建字段',
+  schema_create: '创建模板',
+  schema_publish: '发布模板',
+  login_success: '登录成功',
+  login_failed: '登录失败',
+  login_locked: '触发登录锁定',
+  logout: '退出登录',
+  logout_all: '退出全部设备',
+  user_create: '创建账号',
+  user_update: '更新账号状态',
+  user_unlock: '解锁账号',
+  invite_activated: '激活邀请',
+  password_reset_issued: '签发重置链接',
+  password_reset: '重置密码',
+  workspace_create: '创建工作区',
+  member_roles_update: '变更成员角色',
+  oauth_authorize: '客户端授权',
+  oauth_token: '签发客户端凭据',
+  oauth_revoke: '吊销客户端凭据',
+  access_denied: '越权访问拒绝',
+  self_review_blocked: '自审拦截',
 }
-export const empty: Metadata = {
-  title: '',
-  slug: '',
-  modality: '表格',
-  task: '',
-  summary: '',
-  license: '',
-  source: '',
-  tags: '',
-}
+
 export const size = (bytes: number) =>
   bytes < 1024
     ? bytes + ' B'
     : bytes < 1048576
       ? (bytes / 1024).toFixed(1) + ' KiB'
-      : (bytes / 1048576).toFixed(1) + ' MiB'
-export const date = (value: string) =>
-  new Date(value).toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  })
-export async function api<T = void>(path: string, method = 'GET', body?: unknown, key?: string): Promise<T> {
-  const headers = new Headers({ Authorization: 'Bearer ' + (key ?? sessionStorage.getItem('dg') ?? '') })
-  if (body && !(body instanceof FormData)) headers.set('Content-Type', 'application/json')
-  const res = await fetch('/api' + path, {
-    headers,
+      : bytes < 1073741824
+        ? (bytes / 1048576).toFixed(1) + ' MiB'
+        : (bytes / 1073741824).toFixed(2) + ' GiB'
+
+export const date = (value?: string | null) =>
+  value
+    ? new Date(value).toLocaleString('zh-CN', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      })
+    : '—'
+
+let cachedCsrf = ''
+export function setCsrfToken(token: string) {
+  if (token) cachedCsrf = token
+}
+function getCsrfToken(): string {
+  if (cachedCsrf) return cachedCsrf
+  const m = document.cookie.match(/(?:^|;\s*)hdg_csrf=([^;]+)/)
+  return m ? decodeURIComponent(m[1]) : ''
+}
+
+export class HttpError extends Error {
+  status: number
+  code: string
+  requestId: string
+  details: Record<string, unknown>
+  constructor(status: number, code: string, message: string, requestId = '', details: Record<string, unknown> = {}) {
+    super(message)
+    this.status = status
+    this.code = code
+    this.requestId = requestId
+    this.details = details
+  }
+}
+
+export async function api<T = unknown>(
+  path: string,
+  method = 'GET',
+  body?: unknown,
+  opts?: { raw?: boolean; headers?: Record<string, string> },
+): Promise<T> {
+  const headers = new Headers(opts?.headers)
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase())) {
+    const csrf = getCsrfToken()
+    if (csrf) headers.set('X-CSRF-Token', csrf)
+  }
+  if (body !== undefined && !(body instanceof FormData)) {
+    headers.set('Content-Type', 'application/json')
+  }
+  const res = await fetch('/api/v2' + path, {
     method,
-    body: body instanceof FormData ? body : JSON.stringify(body),
+    headers,
+    credentials: 'include',
+    body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
   })
   if (!res.ok) {
-    const detail = await res.json().catch(() => null)
-    if (res.status === 401 && !key) {
-      sessionStorage.removeItem('dg')
-      window.location.reload()
-    }
-    throw new Error(detail?.message || '请求失败（' + res.status + '），请检查输入或刷新页面')
+    const payload = (await res.json().catch(() => null)) as Record<string, unknown> | null
+    throw new HttpError(
+      res.status,
+      String(payload?.code || 'HTTP_ERROR'),
+      String(payload?.message || '请求失败（' + res.status + '）'),
+      String(payload?.request_id || ''),
+      payload || {},
+    )
   }
-  if (path.endsWith('/content')) return (await res.blob()) as T
+  if (opts?.raw) return (await res.blob()) as T
   const text = await res.text()
   return (text ? JSON.parse(text) : undefined) as T
 }
-export const filePath = (version: number, asset: Asset) => '/versions/' + version + '/files/' + asset.id

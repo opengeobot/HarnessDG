@@ -1,412 +1,463 @@
-import { FormEvent, useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { ArrowUpDown, ChevronRight, FolderSearch, LogOut, Plus, RefreshCw, Search } from 'lucide-react'
 import {
-  Archive,
-  ArrowRight,
-  ArrowUpDown,
-  ChevronRight,
-  CircleCheck,
-  Database,
-  FolderSearch,
-  History as Clock,
-  KeyRound,
-  Layers3,
-  LogOut,
-  Plus,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-} from 'lucide-react'
-import { Actor, api, Card, date, Detail, roles, states } from './api'
-import { CardForm } from './forms'
-import { History, icons, Mark, State } from './shared'
-import { Dataset } from './detail'
+  api,
+  Card,
+  date,
+  MeResponse,
+  RevisionDetail,
+  roleLabels,
+  setCsrfToken,
+  states,
+  Workspace,
+} from './api'
+import { BrandLogo, LoginPage, OAuthConsentPage, TokenPasswordPage } from './auth'
+import { CardModal, DatasetDetailPage } from './datasetDetail'
+import { DictionaryPage } from './dictionary'
+import { TransfersPage } from './transfers'
+import { AdminPage } from './admin'
+import { SdkHelpPage } from './sdkHelp'
+import { HistoryTable, Mark, modalityIcons, StateBadge } from './shared'
 import './style.css'
 
-function Logo() {
-  return (
-    <div className="logo">
-      <span>
-        <Layers3 size={23} />
-      </span>
-      Harness<span>DG</span>
-    </div>
-  )
-}
+type NavTab = 'catalog' | 'transfers' | 'review' | 'dictionary' | 'archive' | 'audit' | 'admin' | 'sdk'
 
-function Login({ enter }: { enter: (user: Actor) => void }) {
-  const [key, setKey] = useState('')
+function WorkspaceShell({ me, onLogout, onReloadMe }: { me: MeResponse; onLogout: () => void; onReloadMe: () => void }) {
+  const [wsId, setWsId] = useState<number>(me.workspaces[0]?.id || 0)
+  const ws: Workspace | undefined = me.workspaces.find((w) => w.id === wsId) || me.workspaces[0]
+
+  const isSuperAdmin = me.user.is_platform_admin
+  const isEditor = isSuperAdmin || !!ws?.roles.includes('editor')
+  const isReviewer = isSuperAdmin || !!ws?.roles.includes('reviewer')
+  const isReader = isSuperAdmin || !!ws?.roles.includes('reader')
+  const isDictAdmin = isSuperAdmin || !!ws?.roles.includes('dict_admin')
+  const hasDataAccess = isEditor || isReviewer || isReader
+
+  const defaultTab: NavTab = hasDataAccess ? 'catalog' : isDictAdmin ? 'dictionary' : me.user.is_platform_admin ? 'admin' : 'sdk'
+  const [nav, setNav] = useState<NavTab>(defaultTab)
+  const [datasets, setDatasets] = useState<Card[]>([])
+  const [detail, setDetail] = useState<RevisionDetail>()
+  const [search, setSearch] = useState('')
+  const [modality, setModality] = useState('')
+  const [stateFilter, setStateFilter] = useState('')
+  const [sort, setSort] = useState('updated')
+  const [creating, setCreating] = useState(false)
+  const [refreshTick, setRefreshTick] = useState(0)
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  async function login(e: FormEvent) {
-    e.preventDefault()
+
+  async function loadCatalog(targetWs = ws) {
+    if (!targetWs || !hasDataAccess) return
     setError('')
-    setBusy(true)
     try {
-      const account = await api<Actor>('/me', 'GET', undefined, key.trim())
-      sessionStorage.setItem('dg', key.trim())
-      enter(account)
+      const list = await api<Card[]>(`/workspaces/${targetWs.id}/datasets`)
+      setDatasets(list)
+      setRefreshTick((n) => n + 1)
     } catch (e) {
       setError((e as Error).message)
-      setBusy(false)
     }
   }
-  return (
-    <main className="login">
-      <div className="art">
-        <Logo />
-        <div>
-          <div className="eyebrow">DATASET WORKSPACE</div>
-          <h1>数据集管理与治理</h1>
-          <p>管理多模态文件，检查数据质量，追溯每一次发布。</p>
-        </div>
-        <svg viewBox="0 0 660 350" aria-hidden="true">
-          <defs>
-            <linearGradient id="hue">
-              <stop stopColor="#a8fff1" />
-              <stop offset="1" stopColor="#779cff" />
-            </linearGradient>
-          </defs>
-          {Array.from({ length: 34 }, (_, i) => (
-            <path
-              key={i}
-              d={
-                'M -30 ' +
-                (92 + i * 5) +
-                ' Q 88 ' +
-                (40 + i * 8) +
-                ' 246 ' +
-                (124 + i * 4) +
-                ' T 493 ' +
-                (108 - i * 2) +
-                ' T 690 ' +
-                (130 + i * 6)
-              }
-              stroke="url(#hue)"
-              opacity={1 - i / 44}
-              fill="none"
-              strokeWidth="1.25"
-            />
-          ))}
-        </svg>
-        <div className="serial">HARNESSDG　 /　01</div>
-      </div>
-      <div className="sign">
-        <form onSubmit={login}>
-          <div className="key">
-            <KeyRound size={24} />
-          </div>
-          <h1>进入工作区</h1>
-          <p>使用个人访问密钥登录本地数据平台。</p>
-          <label>
-            访问密钥
-            <input
-              type="password"
-              autoComplete="current-password"
-              placeholder="输入访问密钥"
-              required
-              value={key}
-              onChange={(e) => setKey(e.target.value)}
-            />
-          </label>
-          {error && <p className="error">{error}</p>}
-          <button className="primary" disabled={busy}>
-            {busy ? '正在登录…' : (
-              <>
-                登录 <ArrowRight />
-              </>
-            )}
-          </button>
-          <small>首次部署时，管理员可在项目的 .env 文件中查看密钥。退出登录后将清除本页凭据。</small>
-        </form>
-      </div>
-    </main>
-  )
-}
 
-const nav = { 数据集目录: Database, 待审核: ShieldCheck, 归档库: Archive, 审计日志: Clock }
-type Page = keyof typeof nav
-function Workspace({ actor, exit }: { actor: Actor; exit: () => void }) {
-  const [page, setPage] = useState<Page>('数据集目录')
-  const [list, setList] = useState<Card[]>()
-  const [detail, setDetail] = useState<Detail>()
-  const [search, setSearch] = useState('')
-  const [kind, setKind] = useState('')
-  const [state, setState] = useState('')
-  const [sort, setSort] = useState('最近更新')
-  const [creating, setCreating] = useState(false)
-  const [error, setError] = useState('')
-  const [refresh, setRefresh] = useState(0)
-  const request = useRef(0)
-  const reader = actor.role === 'reader'
-  async function load(id?: number, version?: number) {
-    const n = ++request.current
-    setCreating(false)
+  async function openDataset(did: number, rid?: number) {
+    if (!ws) return
     setError('')
     try {
-      const [items, view] = await Promise.all([
-        api<Card[]>('/datasets'),
-        id ? api<Detail>('/datasets/' + id + (version ? '?version=' + version : '')) : undefined,
-      ])
-      if (n !== request.current) return
-      setList(items)
-      setDetail(view)
-      setRefresh(n)
-    } catch (e) {
-      if (n === request.current) {
-        setError((e as Error).message)
-        setDetail(undefined)
+      let revId = rid
+      if (!revId) {
+        const dsInfo = await api<{ versions: { id: number; number: number; state: string }[] }>(
+          `/workspaces/${ws.id}/datasets/${did}`,
+        )
+        const target =
+          isEditor || isReviewer
+            ? dsInfo.versions[0]
+            : dsInfo.versions.find((v) => v.state === 'PUBLISHED') || dsInfo.versions[0]
+        revId = target.id
       }
+      const d = await api<RevisionDetail>(`/workspaces/${ws.id}/datasets/${did}/revisions/${revId}`)
+      setDetail(d)
+      setRefreshTick((n) => n + 1)
+      loadCatalog(ws)
+    } catch (e) {
+      setError((e as Error).message)
     }
   }
+
   useEffect(() => {
-    load()
-  }, [])
-  function go(next: Page) {
-    setPage(next)
-    setSearch('')
-    setKind('')
-    setState('')
     setDetail(undefined)
-    load()
-  }
-  const selected = (list || []).filter((c) =>
-    page === '归档库' ? c.archived : !c.archived && (page !== '待审核' || c.state === 'REVIEW'),
+    if (ws && hasDataAccess) loadCatalog(ws)
+  }, [ws?.id])
+
+  const roleBadge = isSuperAdmin
+    ? roleLabels.platform_admin
+    : (ws?.roles || []).map((r) => roleLabels[r]).join(' / ') || '无工作区角色'
+
+  const navItems: { id: NavTab; label: string; show: boolean }[] = [
+    { id: 'catalog', label: '数据集目录', show: hasDataAccess },
+    { id: 'transfers', label: '我的传输', show: isEditor || isReviewer },
+    { id: 'review', label: '待审核', show: isReviewer },
+    { id: 'dictionary', label: '数据字典', show: !!ws },
+    { id: 'archive', label: '归档库', show: isEditor || isReviewer },
+    { id: 'audit', label: '审计日志', show: hasDataAccess || isDictAdmin || me.user.is_platform_admin },
+    { id: 'admin', label: '系统管理', show: me.user.is_platform_admin },
+    { id: 'sdk', label: '客户端与帮助', show: true },
+  ]
+
+  const reviewCount = datasets.filter((d) => !d.archived && d.state === 'REVIEW').length
+  const filteredBase = datasets.filter((d) =>
+    nav === 'archive' ? d.archived : !d.archived && (nav !== 'review' || d.state === 'REVIEW'),
   )
-  const matches = selected.filter(
-    (c) =>
-      (!state || state === c.state) &&
-      (!kind || kind === c.modality) &&
-      [c.title, c.slug, c.task, c.owner_name, c.tags]
-        .join(' ')
-        .toLowerCase()
-        .includes(search.trim().toLowerCase()),
-  )
-  if (sort === '名称排序') matches.sort((a, b) => a.title.localeCompare(b.title, 'zh'))
-  if (sort === '行数最多') matches.sort((a, b) => b.rows - a.rows)
-  const reviews = list?.filter((c) => !c.archived && c.state === 'REVIEW').length || 0
+  const matches = filteredBase
+    .filter(
+      (d) =>
+        (!stateFilter || d.state === stateFilter) &&
+        (!modality || d.modality === modality) &&
+        [d.title, d.slug, d.task, d.owner_name, d.tags].join(' ').toLowerCase().includes(search.trim().toLowerCase()),
+    )
+    .sort((a, b) => {
+      if (sort === 'title') return a.title.localeCompare(b.title, 'zh')
+      if (sort === 'rows') return b.rows - a.rows
+      return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
+    })
+
   return (
-    <div className="shell">
-      <aside>
-        <Logo />
-        <nav>
-          <small>工作空间</small>
-          {(Object.keys(nav) as Page[])
-            .filter((t) => !reader || t === '数据集目录')
-            .map((t) => {
-              const Icon = nav[t]
-              return (
-                <button className={t === page ? 'active' : ''} key={t} onClick={() => go(t)}>
-                  <Icon />
-                  {t}
-                  {t === '待审核' && reviews > 0 && <span>{reviews}</span>}
-                </button>
-              )
-            })}
-        </nav>
-        <div className="identity">
-          <div className="avatar">{actor.name[0].toUpperCase()}</div>
-          <div>
-            <b>{actor.name}</b>
-            <small>{roles[actor.role]}</small>
-          </div>
-          <button className="icon" onClick={exit} title="退出登录" aria-label="退出登录">
-            <LogOut />
-          </button>
-        </div>
-      </aside>
-      <div className="workspace">
-        <header>
-          <button className="link" onClick={() => go(page)}>
-            {page}
-          </button>
-          {detail && (
+    <div className="appShell">
+      <header className="topBar">
+        <div className="topLeft">
+          <BrandLogo dark />
+          {ws && (
             <>
-              <ChevronRight />
-              <span>{detail.card.slug}</span>
-            </>
-          )}
-          <div className="local">
-            <CircleCheck /> 本地存储
-          </div>
-          <button
-            className="icon"
-            aria-label="刷新"
-            title="刷新"
-            onClick={() => load(detail?.card.dataset_id, detail?.card.number)}
-          >
-            <RefreshCw />
-          </button>
-        </header>
-        <main className="content">
-          {error && <p className="error">{error}</p>}
-          {detail ? (
-            <Dataset key={detail.card.id} refresh={refresh} data={detail} actor={actor} load={load} />
-          ) : (
-            <>
-              <div className="heading">
-                <div>
-                  <h1>{page}</h1>
-                  <p>
-                    {page === '审计日志'
-                      ? '追踪数据变更、版本审核与文件访问。'
-                      : page === '归档库'
-                        ? '归档后暂停文件访问，恢复后沿用原有版本。'
-                        : page === '待审核'
-                          ? '查看提审版本，核对质量与使用授权。'
-                          : reader
-                            ? '仅展示可用数据集的最新发布版本。'
-                            : '管理工作区中的数据集、文件与版本。'}
-                  </p>
-                </div>
-                {actor.role === 'editor' && page === '数据集目录' && (
-                  <button className="primary" onClick={() => setCreating(true)}>
-                    <Plus />
-                    新建数据集
-                  </button>
-                )}
-              </div>
-              {page === '审计日志' ? (
-                <History refresh={refresh} />
+              <span className="sep">/</span>
+              {me.workspaces.length > 1 ? (
+                <select
+                  aria-label="切换工作区"
+                  className="wsSelect"
+                  value={ws.id}
+                  onChange={(e) => setWsId(Number(e.target.value))}
+                >
+                  {me.workspaces.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </select>
               ) : (
-                <>
-                  {!reader && page === '数据集目录' && (
-                    <nav className="tabs">
-                      {Object.entries({ '': '全部', ...states }).map(([value, title]) => (
-                        <button
-                          key={value}
-                          className={state === value ? 'active' : ''}
-                          onClick={() => setState(value)}
-                        >
-                          {title}
-                          <span>{selected.filter((c) => !value || c.state === value).length}</span>
-                        </button>
-                      ))}
-                    </nav>
-                  )}
-                  <div className="tools">
-                    <div className="search">
-                      <Search />
-                      <input
-                        aria-label="搜索数据集"
-                        type="search"
-                        placeholder="搜索名称、标识、任务、负责人或标签"
-                        value={search}
-                        onChange={(e) => setSearch(e.target.value)}
-                      />
-                    </div>
-                    <select aria-label="模态" value={kind} onChange={(e) => setKind(e.target.value)}>
-                      <option value="">全部模态</option>
-                      {Object.keys(icons).map((k) => (
-                        <option key={k}>{k}</option>
-                      ))}
-                    </select>
-                    <div className="sort">
-                      <ArrowUpDown />
-                      <select aria-label="排序" value={sort} onChange={(e) => setSort(e.target.value)}>
-                        <option>最近更新</option>
-                        <option>名称排序</option>
-                        <option>行数最多</option>
-                      </select>
-                    </div>
-                  </div>
-                  <section className="surface">
-                    <div className="scroll">
-                      <table className="catalog">
-                        <thead>
-                          <tr>
-                            <th>数据集</th>
-                            <th>模态 / 任务</th>
-                            <th>文件 / 结构化行</th>
-                            <th>版本状态</th>
-                            <th>负责人</th>
-                            <th>更新时间</th>
-                            <th />
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {matches.map((c) => (
-                            <tr key={c.id} onClick={() => load(c.dataset_id)}>
-                              <td>
-                                <button className="item">
-                                  <Mark kind={c.modality} />
-                                  <div>
-                                    <b>{c.title}</b>
-                                    <small>{c.slug}</small>
-                                  </div>
-                                </button>
-                              </td>
-                              <td>
-                                {c.modality}
-                                <small>{c.task || '待填写'}</small>
-                              </td>
-                              <td>
-                                {c.files} 个<small>{c.rows.toLocaleString()} 行</small>
-                              </td>
-                              <td>
-                                <State card={c} /> <span className="ver">v{c.number}</span>
-                              </td>
-                              <td>{c.owner_name}</td>
-                              <td>{date(c.updated_at)}</td>
-                              <td>
-                                <ChevronRight />
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                    {matches.length ? (
-                      <div className="total">共 {matches.length} 个数据集</div>
-                    ) : (
-                      <div className="blank">
-                        <FolderSearch size={38} />
-                        <b>
-                          {!list ? '正在读取目录…' : selected.length ? '未找到匹配项' : '这里还没有数据集'}
-                        </b>
-                        {selected.length
-                          ? '试试其他关键词或筛选条件。'
-                          : page === '数据集目录' && actor.role === 'editor'
-                            ? '新建一个数据集，上传本地文件并提交审核。'
-                            : page === '数据集目录' && actor.role === 'reader'
-                              ? '暂无已发布数据集，请等待数据编辑与审核员发布。'
-                              : page === '数据集目录'
-                                ? '当前工作区尚无数据集，可等待数据编辑创建并提交。'
-                                : page === '待审核'
-                                  ? '当前没有待审核版本。'
-                                  : page === '归档库'
-                                    ? '当前没有已归档数据集。'
-                                    : ''}
-                      </div>
-                    )}
-                  </section>
-                </>
+                <span className="wsName">{ws.name}</span>
               )}
             </>
           )}
-        </main>
-      </div>
-      {creating && <CardForm close={() => setCreating(false)} finish={load} />}
+          <span className="sep">/</span>
+          <span className="crumbCurrent">
+            {navItems.find((n) => n.id === nav)?.label}
+            {detail ? ` / ${detail.card.slug}` : ''}
+          </span>
+        </div>
+        <div className="topRight">
+          <span className="userTag">
+            {me.user.display_name === roleBadge ? me.user.display_name : `${me.user.display_name} · ${roleBadge}`}
+          </span>
+          <button
+            className="topIcon"
+            aria-label="刷新"
+            title="刷新"
+            onClick={() => (detail ? openDataset(detail.card.dataset_id, detail.card.id) : loadCatalog())}
+          >
+            <RefreshCw size={16} />
+          </button>
+          <button className="topIcon" aria-label="退出登录" title="退出登录" onClick={onLogout}>
+            <LogOut size={16} />
+          </button>
+        </div>
+      </header>
+
+      <nav className="subNav">
+        {navItems
+          .filter((n) => n.show)
+          .map((n) => (
+            <button
+              key={n.id}
+              className={nav === n.id ? 'active' : ''}
+              onClick={() => {
+                setNav(n.id)
+                setDetail(undefined)
+                setSearch('')
+                setModality('')
+                setStateFilter('')
+                if (n.id === 'catalog' || n.id === 'review' || n.id === 'archive') loadCatalog()
+              }}
+            >
+              {n.label}
+              {n.id === 'review' && reviewCount > 0 && <span className="navBadge">{reviewCount}</span>}
+            </button>
+          ))}
+      </nav>
+
+      <main className="mainWrap">
+        {error && <p className="error">{error}</p>}
+        {!ws && nav !== 'admin' && nav !== 'sdk' ? (
+          <div className="card blank">
+            <b>当前账号尚未加入任何工作区</b>
+            <span>请联系平台管理员分配工作区与角色。</span>
+          </div>
+        ) : detail && ws ? (
+          <DatasetDetailPage
+            key={detail.card.id}
+            workspace={ws}
+            detail={detail}
+            refreshToken={refreshTick}
+            onReload={openDataset}
+          />
+        ) : nav === 'dictionary' && ws ? (
+          <DictionaryPage workspaceId={ws.id} canManage={isDictAdmin} />
+        ) : nav === 'transfers' && ws ? (
+          <TransfersPage workspaceId={ws.id} />
+        ) : nav === 'audit' && ws ? (
+          <div className="pageStack">
+            <div className="pageHead">
+              <div>
+                <h1>审计日志</h1>
+                <p>按角色权限范围追踪身份、字典、上传批次、审核与下载事件。</p>
+              </div>
+            </div>
+            <HistoryTable workspaceId={ws.id} refresh={refreshTick} />
+          </div>
+        ) : nav === 'admin' ? (
+          <AdminPage workspaces={me.workspaces} onWorkspacesChange={onReloadMe} />
+        ) : nav === 'sdk' ? (
+          <SdkHelpPage workspace={ws} />
+        ) : (
+          <div className="pageStack">
+            <div className="pageHead">
+              <div>
+                <h1>{nav === 'review' ? '待审核队列' : nav === 'archive' ? '归档库' : '数据集目录'}</h1>
+                <p>
+                  {nav === 'review'
+                    ? '核对提审版本差异、来源、授权与质量结果。'
+                    : nav === 'archive'
+                      ? '归档后停止所有版本访问，恢复不自动开放已撤回版本。'
+                      : isEditor || isReviewer
+                        ? '一项数据集只占一行，同时展示工作版与当前发布版。'
+                        : '仅展示当前工作区中已发布的可用版本。'}
+                </p>
+              </div>
+              {nav === 'catalog' && isEditor && (
+                <button className="primary" onClick={() => setCreating(true)}>
+                  <Plus size={16} /> 新建数据集
+                </button>
+              )}
+            </div>
+
+            {nav === 'catalog' && (isEditor || isReviewer) && (
+              <nav className="tabs">
+                {[
+                  ['', '全部'],
+                  ['DRAFT', '草稿'],
+                  ['REVIEW', '待审核'],
+                  ['PUBLISHED', '已发布'],
+                ].map(([val, label]) => (
+                  <button key={val} className={stateFilter === val ? 'active' : ''} onClick={() => setStateFilter(val)}>
+                    {label} <span>{filteredBase.filter((d) => !val || d.state === val).length}</span>
+                  </button>
+                ))}
+              </nav>
+            )}
+
+            <div className="toolbar">
+              <div className="searchBox">
+                <Search size={16} />
+                <input
+                  aria-label="搜索数据集"
+                  type="search"
+                  placeholder="搜索名称、标识、任务、负责人或标签"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+              <select aria-label="模态" value={modality} onChange={(e) => setModality(e.target.value)}>
+                <option value="">全部模态</option>
+                {Object.keys(modalityIcons).map((m) => (
+                  <option key={m}>{m}</option>
+                ))}
+              </select>
+              <div className="sortBox">
+                <ArrowUpDown size={15} />
+                <select aria-label="排序" value={sort} onChange={(e) => setSort(e.target.value)}>
+                  <option value="updated">最近更新</option>
+                  <option value="title">名称排序</option>
+                  <option value="rows">行数最多</option>
+                </select>
+              </div>
+            </div>
+
+            <section className="card">
+              <div className="scroll">
+                <table className="catalog">
+                  <thead>
+                    <tr>
+                      <th>数据集</th>
+                      <th>模态 / 任务</th>
+                      <th>文件 / 结构化行</th>
+                      <th>工作版 / 发布版</th>
+                      <th>负责人</th>
+                      <th>更新时间</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {matches.map((c) => (
+                      <tr key={c.dataset_id} className="clickable" onClick={() => openDataset(c.dataset_id)}>
+                        <td>
+                          <div className="datasetCell">
+                            <Mark kind={c.modality} />
+                            <div>
+                              <b>{c.title}</b>
+                              <small>{c.slug}</small>
+                            </div>
+                          </div>
+                        </td>
+                        <td>
+                          {c.modality}
+                          <small>{c.task || '待填写'}</small>
+                        </td>
+                        <td>
+                          {c.files} 个
+                          <small>{c.rows.toLocaleString()} 行</small>
+                        </td>
+                        <td>
+                          <StateBadge state={c.state} archived={c.archived} />{' '}
+                          <span className="muted">v{c.number}</span>
+                          {c.published_number && c.published_number !== c.number && (
+                            <small>发布版 v{c.published_number}</small>
+                          )}
+                        </td>
+                        <td>{c.owner_name}</td>
+                        <td className="nowrap">{date(c.updated_at)}</td>
+                        <td>
+                          <ChevronRight size={16} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {matches.length ? (
+                <div className="tableFoot">共 {matches.length} 个数据集</div>
+              ) : (
+                <div className="blank">
+                  <FolderSearch size={36} />
+                  <b>{filteredBase.length ? '未找到匹配项' : '这里还没有数据集'}</b>
+                  <span>
+                    {filteredBase.length
+                      ? '试试其他关键词或筛选条件。'
+                      : nav === 'catalog' && isEditor
+                        ? '新建一个数据集开始治理与发布。'
+                        : nav === 'review'
+                          ? '当前没有待审核版本。'
+                          : nav === 'archive'
+                            ? '当前没有已归档数据集。'
+                            : '暂无已发布数据集。'}
+                  </span>
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+      </main>
+
+      {creating && ws && (
+        <CardModal
+          workspaceId={ws.id}
+          close={() => setCreating(false)}
+          saved={(did, rid) => {
+            setCreating(false)
+            openDataset(did, rid)
+          }}
+        />
+      )}
     </div>
   )
 }
+
 function App() {
-  const [actor, setActor] = useState<Actor>()
+  const [me, setMe] = useState<MeResponse>()
+  const [loading, setLoading] = useState(true)
+  const params = new URLSearchParams(window.location.search)
+  const activateToken = params.get('activate')
+  const resetToken = params.get('reset')
+  const isOAuthCli = params.get('oauth_cli') === '1'
+
+  async function refreshMe() {
+    try {
+      const res = await api<MeResponse>('/me')
+      setCsrfToken(res.csrf_token)
+      setMe(res)
+    } catch {
+      setMe(undefined)
+    } finally {
+      setLoading(false)
+    }
+  }
+
   useEffect(() => {
-    if (sessionStorage.getItem('dg'))
-      api<Actor>('/me')
-        .then(setActor)
-        .catch(() => sessionStorage.removeItem('dg'))
+    refreshMe()
   }, [])
-  if (!actor) return <Login enter={setActor} />
+
+  if (activateToken) {
+    return (
+      <TokenPasswordPage
+        mode="activate"
+        token={activateToken}
+        onDone={() => {
+          window.location.href = '/'
+        }}
+      />
+    )
+  }
+
+  if (resetToken) {
+    return (
+      <TokenPasswordPage
+        mode="reset"
+        token={resetToken}
+        onDone={() => {
+          window.location.href = '/'
+        }}
+      />
+    )
+  }
+
+  if (loading) {
+    return <main className="centerShell">加载中…</main>
+  }
+
+  if (!me) {
+    return <LoginPage onSuccess={setMe} />
+  }
+
+  if (isOAuthCli) {
+    return (
+      <OAuthConsentPage
+        workspaces={me.workspaces}
+        params={params}
+        onCancel={() => {
+          window.location.href = '/'
+        }}
+      />
+    )
+  }
+
   return (
-    <Workspace
-      actor={actor}
-      exit={() => {
-        sessionStorage.removeItem('dg')
-        setActor(undefined)
+    <WorkspaceShell
+      me={me}
+      onReloadMe={refreshMe}
+      onLogout={async () => {
+        try {
+          await api('/auth/logout', 'POST', {})
+        } catch {}
+        setCsrfToken('')
+        setMe(undefined)
       }}
     />
   )
 }
+
 createRoot(document.getElementById('root')!).render(<App />)

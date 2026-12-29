@@ -42,7 +42,9 @@ class InspectFileTest(unittest.TestCase):
     def test_csv_bom_leading_zeros_missing_duplicates_overlap(self):
         data = "\ufeffzip,name,note\n00123,草地,\n00123,草地,\n00456,水体,   \n00789,林地,正常\n"
         report, lines = self.run_inspect("a.csv", "csv", data)
-        self.assertEqual(report, {"rows": 4, "missing": 3, "duplicates": 1})
+        self.assertEqual(report["rows"], 4)
+        self.assertEqual(report["missing"], 3)
+        self.assertEqual(report["duplicates"], 1)
         self.assertEqual(json.loads(lines[0])["zip"], "00123")
         self.assertEqual(json.loads(lines[0])["name"], "草地")
 
@@ -77,7 +79,9 @@ class InspectFileTest(unittest.TestCase):
             '{"meta":{"tags":["a","b"]},"val":12345678901234567890.00000000000000000001,"id":1}]'
         )
         report, lines = self.run_inspect("a.json", "json", raw)
-        self.assertEqual(report, {"rows": 2, "missing": 0, "duplicates": 1})
+        self.assertEqual(report["rows"], 2)
+        self.assertEqual(report["missing"], 0)
+        self.assertEqual(report["duplicates"], 1)
         self.assertIn("12345678901234567890.00000000000000000001", lines[0])
 
     def test_json_validation_errors(self):
@@ -109,7 +113,9 @@ class InspectFileTest(unittest.TestCase):
             '{"a":1,"b":2,"c":"ok"}\n'
         )
         report, _ = self.run_inspect("a.jsonl", "jsonl", raw)
-        self.assertEqual(report, {"rows": 5, "missing": 4, "duplicates": 1})
+        self.assertEqual(report["rows"], 5)
+        self.assertEqual(report["missing"], 4)
+        self.assertEqual(report["duplicates"], 1)
 
         bad = '{"a":1}\nnot-json\n'
         res = self.run_cli("bad.jsonl", "jsonl", bad)
@@ -122,6 +128,61 @@ class InspectFileTest(unittest.TestCase):
         oversized = b'{"x":"a"}\n' * (12 * 1024 * 1024 // 10 + 10)
         res = self.run_cli("big.jsonl", "jsonl", oversized)
         self.assertIn("12 MiB", res["error"])
+
+    def test_v2_spec_dictionary_validation_and_alias_hint(self):
+        spec = {
+            "sample_id_field": "sample_id",
+            "media_ref_field": "image_path",
+            "fields": [
+                {"code": "sample_id", "data_type": "string", "required": True, "unique_in_subset": True},
+                {"code": "category", "data_type": "string", "required": True, "dict_code": "land_cover"},
+                {"code": "confidence", "data_type": "decimal", "required": False, "min_value": 0, "max_value": 1},
+            ],
+            "dictionaries": {
+                "land_cover": {
+                    "items": [
+                        {"code": "ROAD", "label": "道路用地", "aliases": "公路|马路", "status": "ACTIVE"},
+                        {"code": "BARE", "label": "裸地", "aliases": "", "status": "DISABLED"},
+                    ]
+                }
+            }
+        }
+        with TemporaryDirectory() as tmp:
+            src = Path(tmp) / "labels.jsonl"
+            dst = Path(tmp) / "out.jsonl"
+            links = Path(tmp) / "links.jsonl"
+            src.write_text(
+                '{"sample_id":"001","category":"ROAD","confidence":0.95,"image_path":"img/1.png"}\n'
+                '{"sample_id":"001","category":"BARE","confidence":1.5,"image_path":"img/2.png"}\n'
+                '{"sample_id":"003","category":"公路","confidence":null,"image_path":"img/3.png"}\n',
+                encoding="utf-8",
+            )
+            res = inspect_file.inspect_structured(src, "jsonl", dst, spec=spec, links_dest=links)
+            codes = {(e["line"], e["field"], e["code"]) for e in res["errors"]}
+            self.assertIn((2, "sample_id", "DUPLICATE_KEY"), codes)
+            self.assertIn((2, "category", "DICT_DISABLED"), codes)
+            self.assertIn((2, "confidence", "OUT_OF_RANGE"), codes)
+            self.assertIn((3, "category", "DICT_ALIAS_HINT"), codes)
+            self.assertEqual(res["sample_links_count"], 3)
+
+    def test_v2_media_metadata_png_and_wav(self):
+        import struct, wave
+        with TemporaryDirectory() as tmp:
+            png = Path(tmp) / "a.png"
+            png.write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 320, 240) + b"\x08\x02\x00\x00\x00")
+            meta = inspect_file.inspect_media(png, "image")["metadata"]
+            self.assertEqual(meta["width"], 320)
+            self.assertEqual(meta["height"], 240)
+
+            wav_p = Path(tmp) / "a.wav"
+            with wave.open(str(wav_p), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(16000)
+                w.writeframes(b"\x00\x00" * 8000)
+            wmeta = inspect_file.inspect_media(wav_p, "audio")["metadata"]
+            self.assertEqual(wmeta["sample_rate"], 16000)
+            self.assertEqual(wmeta["duration_sec"], 0.5)
 
 
 if __name__ == "__main__":

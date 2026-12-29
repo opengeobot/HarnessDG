@@ -1,101 +1,87 @@
 package io.harnessdg;
 
-import jakarta.servlet.FilterChain;
-import jakarta.servlet.ServletRequest;
-import jakarta.servlet.ServletResponse;
+import jakarta.servlet.*;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.mock;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class ErrorsWebTest {
     private MockMvc mvc;
-    private Catalog catalog;
+    private DatasetService datasets;
 
     @BeforeEach
     void setup() {
-        catalog = mock(Catalog.class);
-        JdbcTemplate db = mock(JdbcTemplate.class);
-        Api api = new Api(catalog, db);
-        mvc = MockMvcBuilders.standaloneSetup(api)
+        datasets = mock(DatasetService.class);
+        DatasetController ctrl = new DatasetController(
+                datasets, mock(AuthService.class), mock(AuditService.class), mock(StorageService.class), null);
+        mvc = MockMvcBuilders.standaloneSetup(ctrl)
                 .setControllerAdvice(new Errors())
                 .addFilters((ServletRequest req, ServletResponse res, FilterChain chain) -> {
-                    req.setAttribute("actor", new Actor("ed", "editor"));
+                    req.setAttribute(RequestIdFilter.ATTR, "req-test-1234");
+                    req.setAttribute(Principal.ATTR, new Principal(1L, "ed", "编辑", false, "WEB", UUID.randomUUID(), "csrf", null));
                     chain.doFilter(req, res);
                 })
                 .build();
     }
 
     @Test
-    void emptyTitleReturns422WithMessage() throws Exception {
-        mvc.perform(post("/api/datasets")
+    void validationErrorReturnsV2Envelope() throws Exception {
+        mvc.perform(post("/api/v2/workspaces/1/datasets")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"slug\":\"team/demo\",\"title\":\"\",\"modality\":\"表格\"}"))
                 .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.message").value("请输入数据集名称"));
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
+                .andExpect(jsonPath("$.message").value("请输入数据集名称"))
+                .andExpect(jsonPath("$.request_id").value("req-test-1234"))
+                .andExpect(jsonPath("$.retryable").value(false));
     }
 
     @Test
-    void invalidModalityReturns422WithMessage() throws Exception {
-        mvc.perform(post("/api/datasets")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"slug\":\"team/demo\",\"title\":\"测试\",\"modality\":\"非法\"}"))
-                .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.message").value("请选择数据模态"));
-    }
-
-    @Test
-    void malformedJsonReturns400WithMessage() throws Exception {
-        mvc.perform(post("/api/datasets")
+    void malformedJsonAndBadParamReturn400Envelope() throws Exception {
+        mvc.perform(post("/api/v2/workspaces/1/datasets")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{bad"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").isNotEmpty());
-    }
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.request_id").value("req-test-1234"));
 
-    @Test
-    void invalidPathParametersReturn400WithMessage() throws Exception {
-        mvc.perform(get("/api/datasets/not-a-number"))
+        mvc.perform(get("/api/v2/workspaces/1/datasets/not-a-number"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").isNotEmpty());
-        mvc.perform(get("/api/versions/1/files/not-a-uuid/content"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").isNotEmpty());
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"));
     }
 
     @Test
     void exceptionHandlersMap404_409_413() throws Exception {
-        doThrow(new EmptyResultDataAccessException(1)).when(catalog).create(any(), any());
-        mvc.perform(post("/api/datasets")
+        doThrow(new EmptyResultDataAccessException(1)).when(datasets).createDataset(any(), anyLong(), any(), any());
+        mvc.perform(post("/api/v2/workspaces/1/datasets")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"slug\":\"team/demo\",\"title\":\"测试\",\"modality\":\"表格\"}"))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.message").isNotEmpty());
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
 
-        doThrow(new DuplicateKeyException("dup")).when(catalog).create(any(), any());
-        mvc.perform(post("/api/datasets")
+        doThrow(new DuplicateKeyException("dup")).when(datasets).createDataset(any(), anyLong(), any(), any());
+        mvc.perform(post("/api/v2/workspaces/1/datasets")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"slug\":\"team/demo\",\"title\":\"测试\",\"modality\":\"表格\"}"))
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.message").isNotEmpty());
+                .andExpect(jsonPath("$.code").value("CONFLICT"));
 
-        doThrow(new MaxUploadSizeExceededException(64L * 1024 * 1024)).when(catalog).create(any(), any());
-        mvc.perform(post("/api/datasets")
+        doThrow(new MaxUploadSizeExceededException(68L * 1024 * 1024)).when(datasets).createDataset(any(), anyLong(), any(), any());
+        mvc.perform(post("/api/v2/workspaces/1/datasets")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"slug\":\"team/demo\",\"title\":\"测试\",\"modality\":\"表格\"}"))
                 .andExpect(status().isPayloadTooLarge())
-                .andExpect(jsonPath("$.message").isNotEmpty());
+                .andExpect(jsonPath("$.code").value("PAYLOAD_TOO_LARGE"));
     }
 }

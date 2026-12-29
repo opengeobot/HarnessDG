@@ -1,91 +1,89 @@
-# HarnessDG
+# HarnessDG V2.0
 
-轻量级数据集管理与治理系统。React 控制台随 Spring Boot JAR 一起发布，PostgreSQL 保存系统数据与结构化行记录，受管本地目录保存原件。导入 CSV、JSON 数组和 JSONL 时按需调用 Python 解析器。
+轻量级多工作区数据集管理与治理平台。V2.0 采用个人账号与 RBAC 职责分离、数据字典与模板快照、受管本地三层数据湖（`staging/` · `raw/` · `derived/`）、分块续传与小文件 TAR 打包入湖、版本差异与撤回回退治理，以及零依赖 Python SDK / `hdg` CLI。
 
 [产品需求](../docs/数据集管理治理系统PRD.md) · [调研报告](../docs/ModelScope数据集管理调研.md) · [产品评审 PDF](../docs/数据集管理治理系统PRD.pdf)
 
 ## Docker Compose 启动
 
-只需安装 Docker 与 Docker Compose v2（`docker compose` 或独立 `docker-compose`），无需在宿主机安装 JDK、Maven、Node.js 或 Python。
+只需安装 Docker 与 Docker Compose v2（`docker compose` 或独立 `docker-compose`）。
 
 ```bash
 cd /storage/xy/opengeobot/HarnessDG
 ./start.sh
 ```
 
-脚本首次运行会生成权限为 600 的 `.env` 并创建 `./data` 原件目录，随后通过 Docker Compose 构建并启动三个容器：
+脚本首次运行会生成权限为 600 的 `.env` 并创建 `./data` 数据湖目录；若从 V1 升级，则保留现有 `DG_PASSWORD` 并自动补充 V2 初始平台管理员环境变量，随后通过 Flyway `V2__v2_platform.sql` 无损迁移原有数据集、版本、资产、行记录与审计日志（历史账号标记为 `DISABLED`）。
 
-- `web`（`harnessdg-web:0.1.0`，Nginx + React 控制台，监听 `${DG_HOST:-0.0.0.0}:${DG_PORT:-52023}`，将 `/api/` 反向代理到后端）
-- `backend`（`harnessdg-backend:0.1.0`，Spring Boot / Java 21 + Python 3 解析器，挂载 `./data:/data`）
+启动的三个容器：
+
+- `web`（`harnessdg-web:2.0.0`，Nginx + React 19 控制台，监听 `${DG_HOST:-0.0.0.0}:${DG_PORT:-52023}`，将 `/api/` 反向代理到后端并支持 68 MiB 上传与 `Range` 断点下载）
+- `backend`（`harnessdg-backend:2.0.0`，Spring Boot / Java 21 + Python 3 解析器，挂载 `./data:/data`）
 - `postgres`（`postgres:16-alpine`，数据持久化至命名卷 `pgdata`，宿主机仅回环暴露 `127.0.0.1:${DG_PG_PORT:-55432}`）
 
 等全部服务状态为 `healthy` 后，打开 [本地工作区](http://127.0.0.1:52023)。
 
-也可以直接使用 Compose 命令：
-
 ```bash
-docker-compose up -d --build --wait   # 重新构建镜像并启动全部服务
 docker-compose ps                     # 查看服务健康状态
 docker-compose logs -f backend web    # 查看前后端日志
 docker-compose stop                   # 停止服务（保留容器与数据）
 docker-compose down                   # 移除容器与网络（保留 pgdata 卷与 ./data 原件）
 ```
 
-在本机私下打开 `.env`，找到 `DG_KEYS`。各项用逗号分隔，格式为 `账号名:角色:密钥`。首次体验可使用 `editor:editor:` 后面的密钥登录。只粘贴该项最后一段。请勿将密钥发到聊天、截图或提交到 Git。访问凭据保存在当前浏览器页签中，左下角退出按钮可清除。
+> 说明：如宿主机 `docker buildx` 低于 0.17，请先通过 `docker build --network=host -t harnessdg-backend:2.0.0 -f Dockerfile.backend .` 与 `docker build --network=host -t harnessdg-web:2.0.0 -f Dockerfile.web .` 构建镜像，再执行 `docker-compose up -d --no-build --wait`（`./start.sh` 已内置该回退）。
 
-### 五分钟验收路径
+## 账号初始化与职责分离
 
-1. 编辑登录，创建名称“地表覆盖分类样本”，标识 `survey/land-cover`，主要模态“表格”。填写任务“地物分类”、来源“本地合成数据”、简介“测试导入验证流程”和授权“仅限内部演示”。
-2. 在“文件与预览”分别上传 [train.csv](samples/train.csv) 和 [validation.jsonl](samples/validation.jsonl)，子集保持 default，分片分别选 train、validation。
-3. 检查 2 个文件、8 条记录、1 条含空值。预览验证分片并提交审核。退出，使用 reviewer 登录。查看质量检查，可先填写原因退回，再让编辑修改并重新提交。
-4. 审核员确认发布。切换为 reader，打开 v1 并下载 train.csv。编辑派生 v2 后，读者仍只能看到已发布的 v1。
-5. 使用审核员归档并恢复，确认归档后读者不能打开原件，恢复后历史数据可用。查看审计日志。
+- V2.0 **完全停用**旧版 `DG_KEYS` 密钥认证，访问旧 `/api/**` 接口会返回 `401 LEGACY_AUTH_DISABLED`。
+- 数据库中没有有效平台管理员时，后端读取 `DG_BOOTSTRAP_ADMIN_USER` 与 `DG_BOOTSTRAP_ADMIN_PASSWORD`（不少于 8 位）自动初始化首个管理员账号。请在本机私下查看 `.env` 获取初始密码，**切勿将密码、Cookie 或一次性邀请/重置令牌发送到聊天或提交到 Git**。
+- 平台管理员可在「账号与权限」中创建工作区、创建成员并生成一次性邀请激活链接、解锁账号、签发重置链接及分配工作区角色（`dict_admin`、`editor`、`reviewer`、`reader`）。
+- 权限与职责分离规则：
+  - **平台超级管理员**（`is_platform_admin = true`）默认拥有平台全部工作区与业务权限（含用户/工作区管理、全部数据字典与模板治理、数据集创建/上传/提审/自审发布/撤回/归档、传输任务代管、OAuth/SDK 客户端授权及全量审计查看）。
+  - 普通工作区成员仍严格遵循 RBAC 隔离与职责分离：禁止停用或降级最后一名有效平台管理员（`LAST_ADMIN`）；普通审核员不可审核本人创建、编辑、上传或提审过的版本（`SELF_REVIEW_FORBIDDEN`）。
 
-### 停止与再次启动
+## 核心功能模块
 
-在项目目录执行 `docker-compose stop`（或 `docker compose stop`）停止全部服务。再次运行 `./start.sh` 或 `docker-compose up -d --wait` 复用数据。请同时保留 PG 持久卷 `pgdata`、原件目录 `./data` 和私有配置 `.env`。删除数据库卷、只恢复其中一方或随意重置数据库密码都会影响原有数据的使用。
+1. **数据集工作台**：跨版本筛选与卡片编辑（`generation` 乐观锁防并发覆盖）、20 行结构化预览、多模态原件 `Range` 206 下载、版本差异 `diff`、提审阻断项校验、退回/发布、撤回（自动回拨 `default_revision_id`）、从历史发布版本回退派生、归档/恢复（恢复不会重开已撤回版本）。
+2. **数据字典与模板**：扁平/树形字典管理、原子化 CSV 批量导入（重码、缺失父节点、环路整批回滚并定位行号）与导出、变更影响分析（精确统计受影响记录/字段/模板/任务）、字段定义（类型、必填、数值范围、绑定字典）与不可变规范快照（`spec_digest`）。
+3. **传输中心与本地数据湖**：受管目录分为 `staging/`、`raw/`、`derived/`（兼容只读 `legacy/`），支持 8 MiB 分片乱序断点续传、小文件自动 TAR 打包上传与安全解包（拒绝软硬链接、路径穿越及摘要不符）、异步入湖流水线（含发起人权限复核与 `generation`/`spec_digest` 校验）及数据库与磁盘一致性对账。
+4. **审计日志与权限作用域**：按角色隔离可见审计事件，记录操作人、客户端类型（WEB/SDK）、结果与 `request_id`。
 
-## 配置项
+## Python SDK 与 `hdg` CLI
 
-脚本将 `.env` 作为可信 Bash 配置加载。没有填写的可选值使用以下默认值。若当前机器的 Java 和 Maven 未加入 PATH，可在 `.env` 中分别设置 `JAVA_HOME`、`MAVEN_HOME` 为对应安装根目录。在其他主机重新部署时使用该主机的安装路径。
+SDK 为纯标准库零外部依赖，已打包至 [harnessdg_sdk-2.0.0-py3-none-any.whl](sdk/dist/harnessdg_sdk-2.0.0-py3-none-any.whl)。
+
+```bash
+pip install sdk/dist/harnessdg_sdk-2.0.0-py3-none-any.whl
+hdg login --server http://127.0.0.1:52023 --workspace default   # OAuth2 PKCE (S256) 登录
+hdg push <dataset-slug> ./local_dir --split train               # 500+ 小文件自动 TAR 打包 + 分片续传
+hdg pull <dataset-slug> --version v1 --out ./pull_dir           # 下载并生成 .hdg/receipt.json
+hdg verify ./pull_dir                                           # 离线 SHA-256 校验与篡改检测
+```
+
+## 常用配置项
 
 | 配置 | 默认值或说明 |
 |---|---|
-| DG_HOST | 0.0.0.0（Compose 网页端口绑定地址，设为 `127.0.0.1` 可仅限本机访问） |
-| DG_PORT | 52023 |
-| DG_PG_PORT | 55432，容器 PG 映射至本机的端口 |
-| DG_JDBC | 为空时由脚本启动本地 PG。配置为 `jdbc:postgresql://127.0.0.1:5432/harnessdg` 等连接串后跳过 Compose |
-| DG_USER / DG_PASSWORD | 默认账号 harnessdg，首次随机生成密码。外置数据库需事先建库，按实际账号密码配置，账号可执行初始迁移 |
-| DG_ROOT | `./data`，可指定单独的持久化磁盘目录，需服务账号可读写 |
-| DG_WORKER | `./worker/inspect_file.py`，相对启动目录，生产部署需随 JAR 提供此文件 |
-| DG_KEYS | 首次随机生成三个角色的独立密钥，可增设同角色不同账号，账号名和密钥均需唯一 |
+| `DG_HOST` / `DG_PORT` | `0.0.0.0` / `52023` |
+| `DG_PG_PORT` | `55432`（宿主机仅回环映射） |
+| `DG_USER` / `DG_PASSWORD` | `harnessdg` / 随机生成密码 |
+| `DG_BOOTSTRAP_ADMIN_USER` | 初始平台管理员用户名（如 `admin`） |
+| `DG_BOOTSTRAP_ADMIN_PASSWORD` | 初始平台管理员密码（至少 8 位） |
+| `DG_COOKIE_SECURE` | `false`（HTTPS 反代生产部署请设为 `true`） |
+| `DG_ROOT` | `./data`（容器内为 `/data`） |
 
-账号名支持英文字母、数字、短横线和下划线，最长 48 字符。密钥使用同一字符集，20–128 字符，建议用 `python3 -c 'import secrets; print(secrets.token_hex(24))'` 生成随机值。角色可选 editor、reviewer、reader。更改配置后重启 Java。不要让同一人员持有编辑和审核两种凭据。
-
-## 维护和开发
-
-- [API 与权限](src/main/java/io/harnessdg/Api.java) 和 [身份校验](src/main/java/io/harnessdg/Identity.java) 处理版本、文件和账号访问。
-- [Catalog](src/main/java/io/harnessdg/Catalog.java) 实现状态机、准入检查和发布逻辑。[LocalStore](src/main/java/io/harnessdg/LocalStore.java) 管理原件、摘要及解析结果写入。
-- [数据库迁移](src/main/resources/db/migration/V1__catalog.sql) 定义实体和视图。已有实例升级时请追加新迁移文件。
-- [Python 解析器](worker/inspect_file.py) 只依赖标准库。新增格式时应同步增加类型识别、解析规则、界面预览、验收样本及限额。
-- [React 源码](web/src/) 使用 TypeScript。Java 已运行时，可在第二个终端进入 web 执行 `pnpm dev`。Vite 将 /api 转发到本机 DG_PORT。
-- 生产构建执行 `(cd web && pnpm install --frozen-lockfile && pnpm build)` 和 `mvn clean package`。已有 PG 且已导出所需配置时，使用 `java -jar target/harnessdg-0.1.0.jar` 启动。
-
-### 自动化验证
-
-以下命令会创建并发布合成数据集，**仅在隔离测试实例**上执行。另开终端，进入该实例项目目录。接口脚本只需 Python 标准库。浏览器脚本另需 Python Playwright 和 Chromium，媒体脚本还需 ffmpeg 和 WebM 编码支持。
+## 自动化验证
 
 ```bash
-set -a
-source .env
-set +a
-python3 tests/workflow.py
-python3 tests/browser.py
-python3 tests/media.py
+# Python 单元测试（解析器 + SDK）
+python3 -m unittest discover -s tests -p "test_*.py" -v
+
+# Java 单元测试
+mvn test
+
+# 端到端验收与性能测试（仅在隔离测试实例上运行）
+DG_TEST_URL=http://127.0.0.1:18182 DG_ADMIN_USER=... DG_ADMIN_PASSWORD=... python3 tests/v2_acceptance.py
+
+# 浏览器有头 E2E 测试（需 DISPLAY=:1 与 Playwright Chromium）
+python3 tests/v2_e2e_ui.py
 ```
-
-若启动时通过环境变量覆盖了 DG_PORT，运行测试也需传入相同值。可设置 DG_SCREENSHOTS 指向已存在的目录以保存浏览器测试截图。
-
-### 使用限制
-
-这是单机、单工作区的内部试用版本。所有编辑可维护同一工作区内的草稿。默认没有敏感数据识别、恶意文件扫描、组织授权和自动备份。单原件最大 64 MiB，结构化文件最大 12 MiB 和 5 万条。移除草稿文件仅解除版本引用，不会自动释放其原件空间。数据与备份策略见 PRD 第 7 节。

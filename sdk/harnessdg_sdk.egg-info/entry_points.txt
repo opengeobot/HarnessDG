@@ -1,0 +1,2 @@
+[console_scripts]
+hdg = harnessdg_sdk.cli:main

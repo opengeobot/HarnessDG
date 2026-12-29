@@ -7,10 +7,21 @@ if [ ! -f .env ]; then
 import secrets
 with open('.env', 'x') as f:
     print('DG_PASSWORD=' + secrets.token_hex(24), file=f)
-    print('DG_KEYS=' + ','.join(f'{role}:{role}:{secrets.token_hex(24)}'
-                              for role in ['editor', 'reviewer', 'reader']), file=f)
+    print('DG_BOOTSTRAP_ADMIN_USER=admin', file=f)
+    print('DG_BOOTSTRAP_ADMIN_PASSWORD=' + secrets.token_urlsafe(18), file=f)
+    print('DG_BOOTSTRAP_ADMIN_NAME=平台管理员', file=f)
 PY
-  echo '已在 .env 生成本地账号，请使用 DG_KEYS 各项最后一段的密钥登录。'
+  echo '已在 .env 生成数据库密码与初始平台管理员配置，请在本机私下查看 .env 后登录。'
+elif ! grep -q '^DG_BOOTSTRAP_ADMIN_USER=' .env; then
+  python3 - <<'PY'
+import secrets
+with open('.env', 'a') as f:
+    print('\n# V2.0 bootstrap admin (only used when no ACTIVE platform admin exists)', file=f)
+    print('DG_BOOTSTRAP_ADMIN_USER=admin', file=f)
+    print('DG_BOOTSTRAP_ADMIN_PASSWORD=' + secrets.token_urlsafe(18), file=f)
+    print('DG_BOOTSTRAP_ADMIN_NAME=平台管理员', file=f)
+PY
+  echo '已向现有 .env 补充 V2.0 初始平台管理员配置（保留原有数据库密码）。'
 fi
 mkdir -p data
 set -a
@@ -26,8 +37,8 @@ if ! "${COMPOSE[@]}" up -d --build --wait; then
   PROXY_ARGS=()
   [ -n "${http_proxy:-}" ] && PROXY_ARGS+=(--build-arg "http_proxy=${http_proxy}")
   [ -n "${https_proxy:-}" ] && PROXY_ARGS+=(--build-arg "https_proxy=${https_proxy}")
-  docker build --network=host "${PROXY_ARGS[@]}" -t harnessdg-backend:0.1.0 -f Dockerfile.backend .
-  docker build --network=host "${PROXY_ARGS[@]}" -t harnessdg-web:0.1.0 -f Dockerfile.web .
+  docker build --network=host "${PROXY_ARGS[@]}" -t harnessdg-backend:2.0.0 -f Dockerfile.backend .
+  docker build --network=host "${PROXY_ARGS[@]}" -t harnessdg-web:2.0.0 -f Dockerfile.web .
   "${COMPOSE[@]}" up -d --no-build --wait
 fi
 "${COMPOSE[@]}" ps

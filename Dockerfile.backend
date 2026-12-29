@@ -17,7 +17,7 @@ RUN --mount=type=cache,target=/root/.m2 \
 FROM python:3.12-alpine
 RUN apk add --no-cache openjdk21-jre-headless
 WORKDIR /app
-COPY --from=build /src/target/harnessdg-0.1.0.jar /app/app.jar
+COPY --from=build /src/target/harnessdg-2.0.0.jar /app/app.jar
 COPY worker/inspect_file.py /app/worker/inspect_file.py
 RUN mkdir -p /data
 ENV DG_HOST=0.0.0.0 \
