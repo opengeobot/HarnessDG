@@ -35,6 +35,7 @@ import {
   Workspace,
 } from './api'
 import { buildModelScopeTemplate, CopyButton, DatasetIntroView } from './datasetIntro'
+import { ChunkUploader } from './chunkUploader'
 import { HistoryTable, Mark, Modal, modalityIcons, Pagination, StateBadge, useClientPagination } from './shared'
 
 let pendingEditReadmeDatasetId: number | null = null
@@ -620,10 +621,14 @@ export function DatasetDetailPage({
     return false
   })
   const [aiSearch, setAiSearch] = useState('')
-  const [aiField, setAiField] = useState('')
-  const [aiOp, setAiOp] = useState('eq')
-  const [aiValue, setAiValue] = useState('')
+  const [aiFilters, setAiFilters] = useState<{ field: string; op: string; value: string }[]>([
+    { field: '', op: 'eq', value: '' },
+  ])
+  const [aiSelect, setAiSelect] = useState('')
   const [aiGroupBy, setAiGroupBy] = useState('')
+  const [aiAggOp, setAiAggOp] = useState<'count' | 'min' | 'max' | 'avg'>('count')
+  const [aiAggField, setAiAggField] = useState('')
+  const [aiOffset, setAiOffset] = useState(0)
   const [aiResult, setAiResult] = useState<AiQueryResponse>()
   const [aiBusy, setAiBusy] = useState(false)
   const [group, setGroup] = useState('')
@@ -1090,50 +1095,152 @@ export function DatasetDetailPage({
           </div>
 
           <section className="card pad">
-            <h2 style={{ marginBottom: 10 }}>AI 友好结构化探索查询</h2>
-            <div className="aiQueryBar">
-              <input placeholder="关键词检索（可选）" value={aiSearch} onChange={(e) => setAiSearch(e.target.value)} />
-              <input placeholder="字段名（如 class_code）" value={aiField} onChange={(e) => setAiField(e.target.value)} />
-              <select aria-label="比较运算符" value={aiOp} onChange={(e) => setAiOp(e.target.value)}>
-                <option value="eq">等于 (eq)</option>
-                <option value="contains">包含 (contains)</option>
-                <option value="gte">≥ (gte)</option>
-                <option value="lte">≤ (lte)</option>
-                <option value="not_null">非空</option>
-              </select>
-              <input placeholder="比较值" value={aiValue} onChange={(e) => setAiValue(e.target.value)} />
-              <input placeholder="分组字段（可选）" value={aiGroupBy} onChange={(e) => setAiGroupBy(e.target.value)} />
-              <button
-                className="primary"
-                disabled={aiBusy}
-                onClick={async () => {
-                  setAiBusy(true)
-                  setError('')
-                  try {
-                    const filters = aiField.trim()
-                      ? [{ field: aiField.trim(), op: aiOp, value: aiValue }]
-                      : []
-                    const res = await api<AiQueryResponse>(
-                      `/workspaces/${workspace.id}/ai/datasets/${c.dataset_id}/query`,
-                      'POST',
-                      { revision_id: c.id, search: aiSearch, filters, group_by: aiGroupBy.trim(), limit: 20 },
-                    )
-                    setAiResult(res)
-                  } catch (e) {
-                    setError((e as Error).message)
-                  } finally {
-                    setAiBusy(false)
-                  }
-                }}
-              >
-                {aiBusy ? '查询中…' : '执行 AI 探索查询'}
-              </button>
+            <h2 style={{ marginBottom: 10 }}>AI 友好结构化探索查询（多条件组合 / 投影 / 聚合 / 分页）</h2>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="aiQueryBar">
+                <input placeholder="全局关键词检索（可选）" value={aiSearch} onChange={(e) => setAiSearch(e.target.value)} />
+                <input placeholder="返回列投影（逗号分隔，如 id,score）" value={aiSelect} onChange={(e) => setAiSelect(e.target.value)} />
+                <input placeholder="分组字段 group_by（可选）" value={aiGroupBy} onChange={(e) => setAiGroupBy(e.target.value)} />
+                <select aria-label="聚合函数" value={aiAggOp} onChange={(e) => setAiAggOp(e.target.value as 'count' | 'min' | 'max' | 'avg')}>
+                  <option value="count">count</option>
+                  <option value="min">min</option>
+                  <option value="max">max</option>
+                  <option value="avg">avg</option>
+                </select>
+                {aiAggOp !== 'count' && (
+                  <input placeholder="聚合字段" value={aiAggField} onChange={(e) => setAiAggField(e.target.value)} />
+                )}
+              </div>
+              {aiFilters.map((flt, idx) => (
+                <div key={idx} className="aiQueryBar" style={{ alignItems: 'center' }}>
+                  <input
+                    placeholder="字段名（如 class_code）"
+                    value={flt.field}
+                    onChange={(e) => setAiFilters((prev) => prev.map((x, i) => (i === idx ? { ...x, field: e.target.value } : x)))}
+                  />
+                  <select
+                    aria-label="比较运算符"
+                    value={flt.op}
+                    onChange={(e) => setAiFilters((prev) => prev.map((x, i) => (i === idx ? { ...x, op: e.target.value } : x)))}
+                  >
+                    <option value="eq">等于 (eq)</option>
+                    <option value="neq">不等于 (neq)</option>
+                    <option value="in">集合 (in, 逗号分隔)</option>
+                    <option value="contains">包含 (contains)</option>
+                    <option value="gt">&gt; (gt)</option>
+                    <option value="gte">≥ (gte)</option>
+                    <option value="lt">&lt; (lt)</option>
+                    <option value="lte">≤ (lte)</option>
+                    <option value="is_null">为空 (is_null)</option>
+                    <option value="not_null">非空 (not_null)</option>
+                  </select>
+                  {flt.op !== 'is_null' && flt.op !== 'not_null' && (
+                    <input
+                      placeholder={flt.op === 'in' ? '值1,值2,值3' : '比较值'}
+                      value={flt.value}
+                      onChange={(e) => setAiFilters((prev) => prev.map((x, i) => (i === idx ? { ...x, value: e.target.value } : x)))}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    onClick={() => setAiFilters((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [{ field: '', op: 'eq', value: '' }]))}
+                  >
+                    移除
+                  </button>
+                </div>
+              ))}
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <button type="button" className="btn ghost sm" onClick={() => setAiFilters((prev) => [...prev, { field: '', op: 'eq', value: '' }])}>
+                  + 添加筛选条件
+                </button>
+                <button
+                  className="primary"
+                  disabled={aiBusy}
+                  onClick={async () => {
+                    setAiBusy(true)
+                    setError('')
+                    setAiOffset(0)
+                    try {
+                      const filters = aiFilters
+                        .filter((f) => f.field.trim())
+                        .map((f) => ({
+                          field: f.field.trim(),
+                          op: f.op,
+                          value: f.op === 'in' ? f.value.split(',').map((s) => s.trim()).filter(Boolean) : f.value,
+                        }))
+                      const select = aiSelect.split(',').map((s) => s.trim()).filter(Boolean)
+                      const agg = aiGroupBy.trim()
+                        ? { op: aiAggOp, ...(aiAggOp !== 'count' ? { field: aiAggField.trim() } : {}) }
+                        : undefined
+                      const res = await api<AiQueryResponse>(
+                        `/workspaces/${workspace.id}/ai/datasets/${c.dataset_id}/query`,
+                        'POST',
+                        { revision_id: c.id, search: aiSearch, filters, select, group_by: aiGroupBy.trim(), agg, limit: 20, offset: 0 },
+                      )
+                      setAiResult(res)
+                    } catch (e) {
+                      setError((e as Error).message)
+                    } finally {
+                      setAiBusy(false)
+                    }
+                  }}
+                >
+                  {aiBusy ? '查询中…' : '执行 AI 探索查询'}
+                </button>
+              </div>
             </div>
             {aiResult && (
               <div style={{ marginTop: 14 }}>
-                <p className="muted">
-                  命中 <b>{aiResult.total_matched}</b> 条，返回 <b>{aiResult.returned}</b> 条，耗时 {aiResult.execution_ms} ms
-                </p>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <p className="muted">
+                    命中 <b>{aiResult.total_matched}</b> 条，返回 <b>{aiResult.returned}</b> 条（偏移 {aiOffset}），耗时 {aiResult.execution_ms} ms
+                  </p>
+                  {aiResult.total_matched > 20 && (
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        disabled={aiBusy || aiOffset === 0}
+                        onClick={async () => {
+                          const next = Math.max(0, aiOffset - 20)
+                          setAiBusy(true)
+                          try {
+                            const filters = aiFilters.filter((f) => f.field.trim()).map((f) => ({
+                              field: f.field.trim(), op: f.op,
+                              value: f.op === 'in' ? f.value.split(',').map((s) => s.trim()).filter(Boolean) : f.value,
+                            }))
+                            const select = aiSelect.split(',').map((s) => s.trim()).filter(Boolean)
+                            const res = await api<AiQueryResponse>(`/workspaces/${workspace.id}/ai/datasets/${c.dataset_id}/query`, 'POST',
+                              { revision_id: c.id, search: aiSearch, filters, select, group_by: aiGroupBy.trim(), limit: 20, offset: next })
+                            setAiOffset(next)
+                            setAiResult(res)
+                          } catch (e) { setError((e as Error).message) } finally { setAiBusy(false) }
+                        }}
+                      >上一页</button>
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        disabled={aiBusy || aiOffset + 20 >= aiResult.total_matched}
+                        onClick={async () => {
+                          const next = aiOffset + 20
+                          setAiBusy(true)
+                          try {
+                            const filters = aiFilters.filter((f) => f.field.trim()).map((f) => ({
+                              field: f.field.trim(), op: f.op,
+                              value: f.op === 'in' ? f.value.split(',').map((s) => s.trim()).filter(Boolean) : f.value,
+                            }))
+                            const select = aiSelect.split(',').map((s) => s.trim()).filter(Boolean)
+                            const res = await api<AiQueryResponse>(`/workspaces/${workspace.id}/ai/datasets/${c.dataset_id}/query`, 'POST',
+                              { revision_id: c.id, search: aiSearch, filters, select, group_by: aiGroupBy.trim(), limit: 20, offset: next })
+                            setAiOffset(next)
+                            setAiResult(res)
+                          } catch (e) { setError((e as Error).message) } finally { setAiBusy(false) }
+                        }}
+                      >下一页</button>
+                    </div>
+                  )}
+                </div>
                 {aiResult.groups?.length > 0 && (
                   <div className="scroll" style={{ marginTop: 10 }}>
                     <table>
@@ -1283,7 +1390,20 @@ export function DatasetDetailPage({
               样本 ID（可选）
               <input name="sampleId" placeholder="如 E000001" />
             </label>
-            <small>大文件或超过 500 个小文件的目录，请使用「SDK 命令」通过 hdg push 打包/分块续传。</small>
+            <small>支持 64 MiB 以内快速直传；更大文件或目录请直接使用下方分片拖拽上传。</small>
+            <ChunkUploader
+              workspaceId={workspace.id}
+              datasetId={c.dataset_id}
+              revisionId={c.id}
+              generation={c.generation}
+              subset="default"
+              split="other"
+              onDone={() => {
+                setModal('')
+                onReload(c.dataset_id, c.id)
+              }}
+              onError={(msg) => setModalErr(msg)}
+            />
             {modalErr && <p className="error">{modalErr}</p>}
             <footer>
               <button type="button" onClick={() => setModal('')}>取消</button>
