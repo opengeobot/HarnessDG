@@ -78,7 +78,7 @@ public class AiEtlService {
         auth.requireWorkspaceMember(actor, wid);
         var refs = resolveSourceRefs(wid, body.get("source_inputs"));
         var extracted = extractor.extract(refs, true);
-        var samples = extracted.records().stream().limit(15).map(this::slim).toList();
+        var samples = EtlStepExecutor.stratifiedSamples(extracted.records(), 15);
         var out = new LinkedHashMap<String, Object>(extracted.inspection());
         out.put("sample_records", samples);
         out.put("before_quality", executor.computeQualityScore(extracted.records()));

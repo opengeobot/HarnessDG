@@ -922,15 +922,34 @@ public class EtlStepExecutor {
         rejected.add(m);
     }
 
-    private List<Map<String, Object>> sliceSamples(List<Map<String, Object>> rows, int limit) {
-        List<Map<String, Object>> out = new ArrayList<>();
-        for (int i = 0; i < Math.min(limit, rows.size()); i++) {
-            out.add(slimRecord(rows.get(i)));
+    public static List<Map<String, Object>> stratifiedSamples(List<Map<String, Object>> rows, int limit) {
+        if (rows == null || rows.isEmpty() || limit <= 0) return List.of();
+        Map<String, List<Map<String, Object>>> buckets = new LinkedHashMap<>();
+        for (var r : rows) {
+            String mod = Objects.toString(r.get("_modality"), "tabular");
+            buckets.computeIfAbsent(mod, k -> new ArrayList<>()).add(r);
+        }
+        List<Map<String, Object>> out = new ArrayList<>(Math.min(limit, rows.size()));
+        int round = 0;
+        while (out.size() < limit) {
+            boolean addedAny = false;
+            for (var bucket : buckets.values()) {
+                if (round < bucket.size() && out.size() < limit) {
+                    out.add(slimRecord(bucket.get(round)));
+                    addedAny = true;
+                }
+            }
+            if (!addedAny) break;
+            round++;
         }
         return out;
     }
 
-    private Map<String, Object> slimRecord(Map<String, Object> row) {
+    private List<Map<String, Object>> sliceSamples(List<Map<String, Object>> rows, int limit) {
+        return stratifiedSamples(rows, limit);
+    }
+
+    private static Map<String, Object> slimRecord(Map<String, Object> row) {
         var m = new LinkedHashMap<String, Object>();
         for (var e : row.entrySet()) {
             Object v = e.getValue();

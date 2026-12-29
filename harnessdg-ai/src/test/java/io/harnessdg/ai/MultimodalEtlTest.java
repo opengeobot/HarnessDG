@@ -165,6 +165,25 @@ class MultimodalEtlTest {
     }
 
     @Test
+    void stratifiedSamplingIncludesEveryPresentModalityWithinLimit() {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            rows.add(new LinkedHashMap<>(Map.of("_modality", "image", "sample_id", "img_" + i)));
+        }
+        for (int i = 0; i < 3; i++) {
+            rows.add(new LinkedHashMap<>(Map.of("_modality", "text", "sample_id", "txt_" + i, "content", "患者姓名：陈洪梅")));
+        }
+        for (int i = 0; i < 5; i++) {
+            rows.add(new LinkedHashMap<>(Map.of("_modality", "tabular", "sample_id", "tab_" + i)));
+        }
+        var sampled = EtlStepExecutor.stratifiedSamples(rows, 15);
+        assertEquals(15, sampled.size());
+        Set<String> mods = new HashSet<>();
+        for (var r : sampled) mods.add(String.valueOf(r.get("_modality")));
+        assertEquals(Set.of("image", "text", "tabular"), mods);
+    }
+
+    @Test
     void plannerFallbackGeneratesValidStepsAndMdmMergeWorks() {
         var planner = new EtlPipelinePlanner(new LlmService("", "", "deepseek", 30, new ObjectMapper()), new ObjectMapper());
         Map<String, Object> inspection = Map.of(
