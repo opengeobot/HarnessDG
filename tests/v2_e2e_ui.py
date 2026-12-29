@@ -539,7 +539,7 @@ def main() -> None:
             assert page.locator(".mdCodeWrap").count() >= 1
             assert page.locator(".mdQuote").count() >= 1
 
-            # Edit README: test 实时预览 + 分屏对照 + save
+            # Edit README: test 实时预览 + 分屏对照 + AI 自动生成说明 + save
             page.get_by_role("button", name="编辑说明文档").click()
             page.get_by_role("button", name="实时预览").click()
             page.wait_for_selector(".mdPreviewPane h1:has-text('地表覆盖样本说明')", timeout=5000)
@@ -551,6 +551,18 @@ def main() -> None:
             page.evaluate("window.scrollTo(0, 0)")
             assert_no_overflow(page, "rich-dataset-intro-1440")
             shot(page, "16_rich_dataset_intro.png")
+
+            # V2.2: One-click AI 自动生成说明 grounded in uploaded data -> human review -> save
+            page.get_by_role("button", name="AI 自动生成说明").click()
+            page.wait_for_selector(".introDocBody p.callout", timeout=90000)
+            ai_notice_txt = page.locator(".introDocBody p.callout").inner_text()
+            assert "AI 模型" in ai_notice_txt or "结构化草稿" in ai_notice_txt, f"Unexpected AI notice: {ai_notice_txt!r}"
+            ai_ta = page.get_by_label("数据集说明文档编辑器")
+            assert len(ai_ta.input_value()) > 100
+            ai_ta.fill(ai_ta.input_value() + "\n\n> 人工复核确认：已核验采样字段。\n")
+            shot(page, "19_ai_generated_readme.png")
+            page.get_by_role("button", name="保存说明文档").click()
+            page.wait_for_selector("text=人工复核确认：已核验采样字段", timeout=10000)
 
             # 血缘与 AI 探索 tab: run filtered + grouped query
             page.locator("nav.tabs").get_by_role("button", name="血缘与 AI 探索").click()
@@ -597,18 +609,74 @@ def main() -> None:
             page.locator("nav.tabs").get_by_role("button", name="全部").click()
             shot(page, "06_catalog.png")
 
-            # AI Governance Hub — Mode 1 & Mode 2 + localized toast + action cell "—"
+            # ==================== V2.2 AI Governance Hub (4 sub-tabs) ====================
             page.locator("nav.subNav").get_by_role("button", name="AI 治理").click()
             page.wait_for_selector("h1:has-text('AI 数据治理与主数据中心')", timeout=10000)
+
+            # 1) LLM & Engine status tab — verify masked key & live connectivity test
+            page.locator("nav.govSubTabs").get_by_role("button", name="大模型与引擎").click()
+            page.wait_for_selector("text=大模型配置与连通性检测", timeout=10000)
+            page.wait_for_selector("text=API Key（脱敏）", timeout=10000)
+            raw_llm_key = os.environ.get("DG_LLM_API_KEY", "")
+            body_text = page.locator("main").inner_text()
+            if raw_llm_key:
+                assert raw_llm_key not in body_text, "RAW LLM API KEY EXPOSED IN UI!"
+            assert "****" in body_text
+            page.get_by_role("button", name="测试大模型连通性").click()
+            page.wait_for_selector("text=连通成功", timeout=30000)
+            assert_no_overflow(page, "llm-status-1440")
+            shot(page, "20_llm_engine_status.png")
+
+            # 2) Master Data Modeling (MDM) tab — inspect built-ins, create model, publish v1, fork v2
+            page.locator("nav.govSubTabs").get_by_role("button", name="主数据建模 (MDM)").click()
+            page.wait_for_selector("text=subject_master", timeout=10000)
+            page.wait_for_selector("text=device_master", timeout=10000)
+            page.get_by_role("button", name="新建主数据模型").click()
+            dm = page.locator("dialog[open]")
+            dm.get_by_placeholder("如 生物标本主数据模型").fill("E2E观测样本模型")
+            dm.get_by_placeholder("如 specimen_master").fill(f"e2e_spec_{sfx}")
+            dm.get_by_role("button", name="创建模型草稿 v1").click()
+            page.wait_for_selector("h1:has-text('E2E观测样本模型')", timeout=10000)
+            page.get_by_role("button", name="AI 辅助生成属性").click()
+            page.wait_for_selector("p.callout", timeout=45000)
+            page.get_by_role("button", name="保存草稿").click()
+            page.wait_for_selector("text=已保存 v1 草稿", timeout=10000)
+            page.get_by_role("button", name="发布此版本").click()
+            dp = page.locator("dialog[open]")
+            dp.get_by_role("button", name="确认发布").click()
+            page.wait_for_selector("dialog[open]", state="hidden", timeout=10000)
+            page.wait_for_selector("text=已发布主数据模型", timeout=10000)
+            page.get_by_role("button", name="派生新版本").click()
+            page.wait_for_selector("text=已派生新草稿版本 v2", timeout=10000)
+            assert_no_overflow(page, "mdm-detail-1440")
+            shot(page, "21_master_data_models.png")
+
+            # 3) Governance SKILL library tab — verify 4 platform skills, create custom SKILL
+            page.locator("nav.govSubTabs").get_by_role("button", name="治理技能库 (SKILL)").click()
+            page.wait_for_selector("text=multi-source-clean-dedup", timeout=10000)
+            page.wait_for_selector("text=mdm-subject-golden-record", timeout=10000)
+            page.get_by_role("button", name="新建治理 SKILL").click()
+            ds = page.locator("dialog[open]")
+            ds.get_by_placeholder("如 多中心临床表型对齐治理").fill("E2E自定义清洗技能")
+            ds.get_by_placeholder("如 clinical-harmonize").fill(f"e2e-clean-{sfx}")
+            ds.get_by_role("button", name="保存 SKILL").click()
+            page.wait_for_selector("dialog[open]", state="hidden", timeout=10000)
+            page.wait_for_selector("text=E2E自定义清洗技能", timeout=10000)
+            assert_no_overflow(page, "skills-1440")
+            shot(page, "22_governance_skills.png")
+
+            # 4) Governance Task Maintenance tab — Mode 1 & Mode 2 (bound to MDM + SKILL)
+            page.locator("nav.govSubTabs").get_by_role("button", name="治理任务维护").click()
+            page.wait_for_selector("button:has-text('发起派生数据集治理')", timeout=10000)
+
             page.get_by_role("button", name="发起派生数据集治理").click()
             dg1 = page.locator("dialog[open]")
             dg1.get_by_placeholder("例如 多源融合观测集").fill("E2E多源派生汇总集")
             for idx_cb in range(min(2, dg1.locator(".fieldChecklist input[type='checkbox']").count())):
                 dg1.locator(".fieldChecklist input[type='checkbox']").nth(idx_cb).check()
             dg1.get_by_role("button", name="创建治理任务").click()
-            page.wait_for_selector("dialog[open]", state="hidden", timeout=15000)
+            page.wait_for_selector("dialog[open]", state="hidden", timeout=90000)
             page.wait_for_selector("text=E2E多源派生汇总集", timeout=10000)
-            # Localized status toast check
             callout_text = page.locator("p.callout").inner_text()
             assert "已完成" in callout_text and "SUCCEEDED" not in callout_text, (
                 f"Expected localized governance toast, got: {callout_text!r}"
@@ -616,17 +684,30 @@ def main() -> None:
 
             page.get_by_role("button", name="构建主题主数据集").click()
             dg2 = page.locator("dialog[open]")
-            dg2.get_by_placeholder("例如 受试者主数据集").fill("E2E受试者主数据集")
+            dg2.get_by_placeholder("例如 受试者黄金主数据集").fill("E2E受试者主数据集")
             dg2.locator(".fieldChecklist input[type='checkbox']").first.check()
-            dg2.get_by_placeholder("如 subject_id 或 device_id").fill("sample_id")
             dg2.get_by_role("button", name="创建治理任务").click()
-            page.wait_for_selector("dialog[open]", state="hidden", timeout=15000)
+            page.wait_for_selector("dialog[open]", state="hidden", timeout=90000)
             page.wait_for_selector("text=E2E受试者主数据集", timeout=10000)
-            # Verify completed job action cell shows "—"
-            first_action = page.locator("table tbody tr").first.locator("td").last.inner_text().strip()
-            assert first_action == "—", f"Expected '—' for completed governance job action, got: {first_action!r}"
             assert_no_overflow(page, "governance-1440")
             shot(page, "18_ai_governance.png")
+
+            # Open task detail modal & inspect AI execution trace
+            page.locator("table tbody tr").first.get_by_role("button", name="详情").click()
+            page.wait_for_selector("dialog[open]:has-text('AI 执行轨迹')", timeout=10000)
+            shot(page, "23_governance_job_detail.png")
+            page.locator("dialog[open] button.primary", has_text="关闭").click()
+            page.wait_for_selector("dialog[open]", state="hidden", timeout=5000)
+
+            # Test clone -> cancel -> delete on task maintenance table
+            page.locator("table tbody tr").first.get_by_role("button", name="复制").click()
+            page.wait_for_selector("text=已复制生成新草稿任务", timeout=10000)
+            page.once("dialog", lambda dlg: dlg.accept())
+            page.locator("table tbody tr").first.get_by_label("取消任务").click()
+            page.wait_for_selector("text=已取消任务", timeout=10000)
+            page.once("dialog", lambda dlg: dlg.accept())
+            page.locator("table tbody tr").first.get_by_label("删除任务").click()
+            page.wait_for_selector("text=已删除任务", timeout=10000)
 
             # Click target dataset link from governance job table -> verify upstream lineage on 数据集介绍
             target_link = page.locator("table tbody tr").first.locator("button.textLink").first

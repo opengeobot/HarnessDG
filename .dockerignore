@@ -2,6 +2,7 @@
 .env
 data
 target
+**/target
 web/node_modules
 web/dist
 tests

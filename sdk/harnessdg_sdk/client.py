@@ -330,6 +330,71 @@ class Client:
             "error_message": error_message,
         })
 
+    def update_governance_job(self, job_id: str, payload: dict) -> dict:
+        return self.json("PATCH", self._ws(f"/ai/governance/jobs/{job_id}"), payload)
+
+    def clone_governance_job(self, job_id: str, name: Optional[str] = None, auto_run: bool = False) -> dict:
+        body: dict = {"auto_run": auto_run}
+        if name:
+            body["name"] = name
+        return self.json("POST", self._ws(f"/ai/governance/jobs/{job_id}/clone"), body)
+
+    def cancel_governance_job(self, job_id: str) -> dict:
+        return self.json("POST", self._ws(f"/ai/governance/jobs/{job_id}/cancel"))
+
+    def delete_governance_job(self, job_id: str) -> dict:
+        return self.json("DELETE", self._ws(f"/ai/governance/jobs/{job_id}"))
+
+    def distill_skill(self, job_id: str, payload: Optional[dict] = None) -> dict:
+        return self.json("POST", self._ws(f"/ai/governance/jobs/{job_id}/distill-skill"), payload or {})
+
+    # --- V2.2 LLM, Master Data Models (MDM) & Governance SKILL APIs ---
+    def llm_status(self) -> dict:
+        return self.json("GET", self._ws("/ai/llm/status"))
+
+    def test_llm(self) -> dict:
+        return self.json("POST", self._ws("/ai/llm/test"))
+
+    def generate_readme(self, dataset_id: int, revision_id: int, focus_prompt: str = "") -> dict:
+        return self.json("POST", self._ws(f"/datasets/{dataset_id}/revisions/{revision_id}/generate-readme"),
+                         {"focus_prompt": focus_prompt})
+
+    def list_master_models(self) -> list:
+        return self.json("GET", self._ws("/ai/master-models"))
+
+    def get_master_model(self, model_id: int) -> dict:
+        return self.json("GET", self._ws(f"/ai/master-models/{model_id}"))
+
+    def create_master_model(self, payload: dict) -> dict:
+        return self.json("POST", self._ws("/ai/master-models"), payload)
+
+    def fork_master_model(self, model_id: int, base_version_id: Optional[int] = None, change_note: str = "") -> dict:
+        body: dict = {"change_note": change_note}
+        if base_version_id is not None:
+            body["base_version_id"] = base_version_id
+        return self.json("POST", self._ws(f"/ai/master-models/{model_id}/fork"), body)
+
+    def publish_master_model_version(self, model_id: int, version_id: int, change_note: str = "") -> dict:
+        return self.json("POST", self._ws(f"/ai/master-models/{model_id}/versions/{version_id}/publish"),
+                         {"change_note": change_note})
+
+    def list_skills(self, q: str = "", mode: str = "", scope: str = "all") -> list:
+        params = urllib.parse.urlencode({"q": q, "mode": mode, "scope": scope})
+        return self.json("GET", self._ws(f"/ai/skills?{params}"))
+
+    def get_skill(self, skill_id: int) -> dict:
+        return self.json("GET", self._ws(f"/ai/skills/{skill_id}"))
+
+    def create_skill(self, payload: dict) -> dict:
+        return self.json("POST", self._ws("/ai/skills"), payload)
+
+    def clone_skill(self, skill_id: int, payload: Optional[dict] = None) -> dict:
+        return self.json("POST", self._ws(f"/ai/skills/{skill_id}/clone"), payload or {})
+
+    def export_skill(self, skill_id: int) -> str:
+        raw = self.request_raw("GET", self._ws(f"/ai/skills/{skill_id}/export"))
+        return raw.decode("utf-8")
+
     def dataset(self, slug_or_id: str | int) -> "DatasetRef":
         if isinstance(slug_or_id, int) or (isinstance(slug_or_id, str) and slug_or_id.isdigit()):
             did = int(slug_or_id)

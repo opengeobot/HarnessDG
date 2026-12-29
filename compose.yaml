@@ -20,7 +20,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.backend
-    image: harnessdg-backend:2.1.0
+    image: harnessdg-backend:2.2.0
     restart: unless-stopped
     depends_on:
       postgres:
@@ -37,6 +37,10 @@ services:
       DG_COOKIE_SECURE: ${DG_COOKIE_SECURE:-false}
       DG_ROOT: /data
       DG_WORKER: /app/worker/inspect_file.py
+      DG_LLM_BASE_URL: ${DG_LLM_BASE_URL:-}
+      DG_LLM_API_KEY: ${DG_LLM_API_KEY:-}
+      DG_LLM_MODEL: ${DG_LLM_MODEL:-deepseek}
+      DG_LLM_TIMEOUT_SEC: ${DG_LLM_TIMEOUT_SEC:-60}
     volumes:
       - ./data:/data
     healthcheck:
@@ -56,7 +60,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.web
-    image: harnessdg-web:2.1.0
+    image: harnessdg-web:2.2.0
     restart: unless-stopped
     depends_on:
       backend:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "harnessdg-sdk"
-version = "2.1.0"
+version = "2.2.0"
 description = "HarnessDG V2.1 Python SDK and hdg CLI (AI for Science)"
 requires-python = ">=3.10"
 dependencies = []

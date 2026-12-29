@@ -20,6 +20,7 @@ import {
   date,
   datasetKindLabels,
   DatasetProfile,
+  GenerateReadmeResult,
   LineageInfo,
   RevisionSummary,
   size,
@@ -530,11 +531,13 @@ export function DatasetIntroView({
   isEditor,
   busy,
   initialEditReadme,
+  initialAiGenerate,
   onOpenFile,
   onSwitchTab,
   onOpenSdk,
   onReload,
   onForkAndEditReadme,
+  onForkAndAiGenerate,
   onSaveReadme,
 }: {
   workspace: Workspace
@@ -547,19 +550,25 @@ export function DatasetIntroView({
   isEditor: boolean
   busy: boolean
   initialEditReadme: boolean
+  initialAiGenerate: boolean
   onOpenFile: (f: Asset) => void
   onSwitchTab: (tab: 'files' | 'ai' | 'diff' | 'quality' | 'audit') => void
   onOpenSdk: () => void
   onReload: (did: number, rid?: number) => void
   onForkAndEditReadme: () => void
+  onForkAndAiGenerate: () => void
   onSaveReadme: (readmeMd: string) => Promise<void>
 }) {
   const [profile, setProfile] = useState<DatasetProfile>()
-  const [readmeEdit, setReadmeEdit] = useState(initialEditReadme && isDraft)
+  const [readmeEdit, setReadmeEdit] = useState((initialEditReadme || initialAiGenerate) && isDraft)
   const [readmeDraft, setReadmeDraft] = useState(card.readme_md || '')
   const [editorMode, setEditorMode] = useState<'edit' | 'preview' | 'split'>('edit')
   const [usageTab, setUsageTab] = useState<'python' | 'cli' | 'api'>('python')
   const [saving, setSaving] = useState(false)
+  const [aiGenLoading, setAiGenLoading] = useState(false)
+  const [aiFocus, setAiFocus] = useState('')
+  const [aiNotice, setAiNotice] = useState('')
+  const [aiError, setAiError] = useState('')
 
   useEffect(() => {
     setReadmeDraft(card.readme_md || '')
@@ -571,6 +580,37 @@ export function DatasetIntroView({
       setReadmeEdit(true)
     }
   }, [initialEditReadme, isDraft, card.id])
+
+  useEffect(() => {
+    if (initialAiGenerate && isDraft) {
+      triggerAiGenerate()
+    }
+  }, [initialAiGenerate, isDraft, card.id])
+
+  async function triggerAiGenerate() {
+    setAiGenLoading(true)
+    setAiError('')
+    setAiNotice('')
+    setReadmeEdit(true)
+    setEditorMode('split')
+    try {
+      const res = await api<GenerateReadmeResult>(
+        `/workspaces/${workspace.id}/datasets/${card.dataset_id}/revisions/${card.id}/generate-readme`,
+        'POST',
+        { focus_prompt: aiFocus.trim() },
+      )
+      setReadmeDraft(res.readme_md)
+      setAiNotice(
+        res.llm_used
+          ? `已由 AI 模型（${res.model}，耗时 ${res.latency_ms}ms）基于已上传数据自动生成说明，请人工核对调整后点击「保存说明文档」。`
+          : `大模型暂不可用，已基于数据画像生成结构化草稿（${res.fallback_reason || '模板模式'}），请人工调整后保存。`,
+      )
+    } catch (e) {
+      setAiError((e as Error).message)
+    } finally {
+      setAiGenLoading(false)
+    }
+  }
 
   useEffect(() => {
     if (card.archived || card.state === 'WITHDRAWN') {
@@ -701,17 +741,29 @@ curl -sS -X POST "${origin}/api/v2/workspaces/${workspace.id}/ai/datasets/${card
               </span>
             </strong>
             {isDraft && !readmeEdit && (
-              <button
-                type="button"
-                className="compactBtn"
-                onClick={() => {
-                  setReadmeDraft(card.readme_md || '')
-                  setEditorMode('edit')
-                  setReadmeEdit(true)
-                }}
-              >
-                <Pencil size={14} /> 编辑说明文档
-              </button>
+              <div className="inline">
+                <button
+                  type="button"
+                  className="primary compactBtn"
+                  disabled={aiGenLoading || busy}
+                  onClick={triggerAiGenerate}
+                >
+                  <Sparkles size={14} /> {aiGenLoading ? 'AI 生成中…' : 'AI 自动生成说明'}
+                </button>
+                <button
+                  type="button"
+                  className="compactBtn"
+                  onClick={() => {
+                    setReadmeDraft(card.readme_md || '')
+                    setEditorMode('edit')
+                    setAiNotice('')
+                    setAiError('')
+                    setReadmeEdit(true)
+                  }}
+                >
+                  <Pencil size={14} /> 编辑说明文档
+                </button>
+              </div>
             )}
             {!isDraft && isEditor && !card.archived && card.state === 'PUBLISHED' && (
               existingDraft ? (
@@ -723,14 +775,24 @@ curl -sS -X POST "${origin}/api/v2/workspaces/${workspace.id}/ai/datasets/${card
                   前往草稿 v{existingDraft.number} 编辑说明
                 </button>
               ) : (
-                <button
-                  type="button"
-                  className="compactBtn"
-                  disabled={busy}
-                  onClick={onForkAndEditReadme}
-                >
-                  <GitFork size={14} /> 派生新版本并编辑说明
-                </button>
+                <div className="inline">
+                  <button
+                    type="button"
+                    className="primary compactBtn"
+                    disabled={busy}
+                    onClick={onForkAndAiGenerate}
+                  >
+                    <Sparkles size={14} /> AI 自动生成说明
+                  </button>
+                  <button
+                    type="button"
+                    className="compactBtn"
+                    disabled={busy}
+                    onClick={onForkAndEditReadme}
+                  >
+                    <GitFork size={14} /> 派生新版本并编辑说明
+                  </button>
+                </div>
               )
             )}
           </div>
@@ -738,6 +800,8 @@ curl -sS -X POST "${origin}/api/v2/workspaces/${workspace.id}/ai/datasets/${card
           <div className="introDocBody">
             {readmeEdit ? (
               <div>
+                {aiNotice && <p className="callout" style={{ marginBottom: 10 }}>{aiNotice}</p>}
+                {aiError && <p className="error" style={{ marginBottom: 10 }}>{aiError}</p>}
                 <div className="mdEditorToolbar">
                   <div className="mdModeTabs">
                     {([
@@ -756,8 +820,23 @@ curl -sS -X POST "${origin}/api/v2/workspaces/${workspace.id}/ai/datasets/${card
                     ))}
                   </div>
                   <div className="inline">
+                    <input
+                      aria-label="AI 生成侧重点"
+                      style={{ width: 220, padding: '4px 8px', fontSize: 12 }}
+                      value={aiFocus}
+                      onChange={(e) => setAiFocus(e.target.value)}
+                      placeholder="可选：侧重字段含义/评测指标"
+                    />
+                    <button
+                      type="button"
+                      className="primary compactBtn"
+                      disabled={aiGenLoading}
+                      onClick={triggerAiGenerate}
+                    >
+                      <Sparkles size={14} /> {aiGenLoading ? 'AI 分析生成中…' : 'AI 生成/重写'}
+                    </button>
                     <button type="button" className="compactBtn" onClick={applyTemplate}>
-                      <Sparkles size={14} /> 套用 ModelScope 风格模板
+                      套用 ModelScope 风格模板
                     </button>
                     <small>{readmeDraft.length.toLocaleString()} / 64,000</small>
                   </div>
@@ -978,20 +1057,27 @@ curl -sS -X POST "${origin}/api/v2/workspaces/${workspace.id}/ai/datasets/${card
                     <thead>
                       <tr>
                         <th>字段名</th>
+                        <th>推断类型</th>
                         <th>非空记录</th>
                         <th>空值率</th>
                         <th>唯一值（采样）</th>
-                        <th>示例值</th>
+                        <th>数值统计 / 示例值</th>
                       </tr>
                     </thead>
                     <tbody>
                       {profile.data_profile.map((col) => (
                         <tr key={col.column}>
                           <td><code>{col.column}</code></td>
+                          <td><span className="metaPill">{col.inferred_type || 'string'}</span></td>
                           <td>{col.non_null}</td>
                           <td>{(col.null_rate * 100).toFixed(1)}%</td>
                           <td>{col.distinct_count_sampled}</td>
-                          <td className="wrap">{col.sample_values.join(' · ') || '—'}</td>
+                          <td className="wrap">
+                            {col.min !== undefined && col.max !== undefined ? (
+                              <small>范围 {col.min} ~ {col.max}{col.mean !== undefined ? ` · 均值 ${col.mean}` : ''}</small>
+                            ) : null}
+                            {col.sample_values.join(' · ') || '—'}
+                          </td>
                         </tr>
                       ))}
                     </tbody>

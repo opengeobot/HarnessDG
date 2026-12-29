@@ -37,6 +37,7 @@ import { buildModelScopeTemplate, CopyButton, DatasetIntroView } from './dataset
 import { HistoryTable, Mark, Modal, modalityIcons, StateBadge } from './shared'
 
 let pendingEditReadmeDatasetId: number | null = null
+let pendingAiGenerateDatasetId: number | null = null
 
 function PreviewModal({
   workspaceId,
@@ -598,6 +599,13 @@ export function DatasetDetailPage({
     }
     return false
   })
+  const [autoAiGenerate] = useState(() => {
+    if (pendingAiGenerateDatasetId === c.dataset_id && c.state === 'DRAFT') {
+      pendingAiGenerateDatasetId = null
+      return true
+    }
+    return false
+  })
   const [aiSearch, setAiSearch] = useState('')
   const [aiField, setAiField] = useState('')
   const [aiOp, setAiOp] = useState('eq')
@@ -832,6 +840,7 @@ export function DatasetDetailPage({
           isEditor={isEditor}
           busy={busy}
           initialEditReadme={autoEditReadme}
+          initialAiGenerate={autoAiGenerate}
           onOpenFile={setPreview}
           onSwitchTab={setTab}
           onOpenSdk={() => setModal('sdk')}
@@ -839,6 +848,10 @@ export function DatasetDetailPage({
           onForkAndEditReadme={() => {
             pendingEditReadmeDatasetId = c.dataset_id
             runAction(`${baseRev}/fork`, { note: `基于 v${c.number} 派生以编辑说明文档` })
+          }}
+          onForkAndAiGenerate={() => {
+            pendingAiGenerateDatasetId = c.dataset_id
+            runAction(`${baseRev}/fork`, { note: `基于 v${c.number} 派生以 AI 自动生成说明文档` })
           }}
           onSaveReadme={async (md) => {
             setBusy(true)

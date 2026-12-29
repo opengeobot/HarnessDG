@@ -127,13 +127,128 @@ export type GovernanceJob = {
   target_revision_id?: number | null
   target_slug?: string | null
   target_version?: number | null
+  target_state?: string | null
   master_domain: string
   entity_key_field: string
+  master_model_id?: number | null
+  master_model_version_id?: number | null
+  master_model_name?: string | null
+  master_model_code?: string | null
+  master_model_version?: number | null
+  skill_id?: number | null
+  skill_name?: string | null
+  skill_code?: string | null
+  ai_prompt?: string
+  pipeline_spec?: Record<string, unknown>
   result_summary: Record<string, unknown>
+  execution_log?: { step: string; status: string; detail: string; at?: string }[]
+  run_count?: number
   error_message: string
   creator_name: string
   created_at: string
   finished_at?: string | null
+}
+
+export type LlmStatus = {
+  configured: boolean
+  base_url: string
+  model: string
+  api_key_masked: string
+  timeout_sec: number
+}
+
+export type LlmTestResult = LlmStatus & {
+  ok: boolean
+  resolved_model?: string
+  latency_ms?: number
+  reply_preview?: string
+  error?: string
+}
+
+export type GenerateReadmeResult = {
+  readme_md: string
+  model: string
+  latency_ms: number
+  llm_used: boolean
+  fallback_reason?: string
+}
+
+export type MasterModelAttribute = {
+  name: string
+  label: string
+  data_type: 'string' | 'integer' | 'float' | 'boolean' | 'date' | 'datetime' | 'json'
+  is_key: boolean
+  required: boolean
+  dict_code: string
+  aliases: string[]
+  description: string
+}
+
+export type MasterDataModelVersion = {
+  id: number
+  model_id: number
+  version: number
+  state: 'DRAFT' | 'PUBLISHED' | 'DEPRECATED'
+  entity_key_field: string
+  attributes: MasterModelAttribute[]
+  matching_rules: { trim_whitespace?: boolean; normalize_case?: string; duplicate_action?: string }
+  survivorship_rules: { default_strategy?: string; field_strategies?: Record<string, string> }
+  quality_rules: { require_entity_key?: boolean; max_null_rate?: number }
+  change_note: string
+  spec_digest: string
+  creator_name?: string
+  publisher_name?: string
+  published_at?: string | null
+  created_at?: string
+  updated_at?: string
+}
+
+export type MasterDataModel = {
+  id: number
+  workspace_id: number
+  code: string
+  name: string
+  master_domain: string
+  entity_key_field: string
+  description: string
+  status: 'ACTIVE' | 'DEPRECATED'
+  owner_name?: string
+  published_version_id?: number | null
+  published_version?: number | null
+  draft_version_id?: number | null
+  draft_version?: number | null
+  published_digest?: string | null
+  published_attributes?: MasterModelAttribute[]
+  attribute_count?: number
+  usage_dataset_count?: number
+  usage_job_count?: number
+  updated_at?: string
+}
+
+export type GovernanceSkill = {
+  id: number
+  workspace_id: number
+  workspace_name?: string
+  workspace_code?: string
+  is_owner_workspace?: boolean
+  code: string
+  name: string
+  category: string
+  applicable_mode: 'DERIVED_DATASET' | 'MASTER_DATA' | 'BOTH'
+  visibility: 'WORKSPACE' | 'PLATFORM'
+  version: number
+  state: 'DRAFT' | 'PUBLISHED' | 'DEPRECATED'
+  tags: string
+  summary: string
+  skill_md: string
+  pipeline_template: Record<string, unknown>
+  recommended_provider: string
+  usage_count: number
+  source_job_id?: string | null
+  creator_name?: string
+  created_at?: string
+  updated_at?: string
+  recent_jobs?: { id: string; code: string; name: string; job_type: string; state: string; created_at: string }[]
 }
 
 export type AiQueryResponse = {
@@ -150,10 +265,15 @@ export type AiQueryResponse = {
 
 export type DatasetProfileCol = {
   column: string
+  inferred_type?: string
   non_null: number
   null_rate: number
   distinct_count_sampled: number
   sample_values: string[]
+  top_values?: { value: string; count: number }[]
+  min?: number
+  max?: number
+  mean?: number
 }
 
 export type DatasetProfile = {
@@ -293,10 +413,26 @@ export const actions: Record<string, string> = {
   create: '创建数据集',
   edit: '编辑卡片',
   edit_readme: '更新说明文档',
+  ai_generate_readme: 'AI 自动生成说明',
   ai_query: 'AI探索查询',
   ai_governance_create: '创建AI治理任务',
+  ai_governance_edit: '编辑AI治理任务',
   ai_governance_run: '执行AI治理任务',
+  ai_governance_clone: '复制AI治理任务',
+  ai_governance_cancel: '取消AI治理任务',
+  ai_governance_delete: '删除AI治理任务',
   ai_governance_callback: 'AI治理外部回调',
+  mdm_model_create: '创建主数据模型',
+  mdm_model_save: '维护主数据模型草稿',
+  mdm_model_publish: '发布主数据模型版本',
+  mdm_model_fork: '派生主数据模型版本',
+  skill_create: '创建治理SKILL',
+  skill_update: '更新治理SKILL',
+  skill_publish: '发布治理SKILL',
+  skill_deprecate: '停用治理SKILL',
+  skill_clone: '复制治理SKILL',
+  skill_delete: '删除治理SKILL',
+  skill_distill: '从任务沉淀SKILL',
   upload: '上传文件',
   unlink: '移除文件',
   submit: '提交审核',

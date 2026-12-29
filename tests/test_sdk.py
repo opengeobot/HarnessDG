@@ -76,12 +76,18 @@ class SdkTest(unittest.TestCase):
     def test_v21_ai_methods_and_cli_help(self):
         import harnessdg_sdk
         from harnessdg_sdk.client import Client
-        self.assertEqual(harnessdg_sdk.__version__, "2.1.0")
+        self.assertEqual(harnessdg_sdk.__version__, "2.2.0")
         for method in [
             "dict_options", "suggest_slug", "create_dataset",
             "ai_context", "ai_catalog", "ai_profile", "ai_query", "lineage",
             "governance_providers", "list_governance_jobs", "create_governance_job",
             "run_governance_job", "complete_governance_job",
+            "update_governance_job", "clone_governance_job", "cancel_governance_job",
+            "delete_governance_job", "distill_skill",
+            "llm_status", "test_llm", "generate_readme",
+            "list_master_models", "get_master_model", "create_master_model",
+            "fork_master_model", "publish_master_model_version",
+            "list_skills", "get_skill", "create_skill", "clone_skill", "export_skill",
         ]:
             self.assertTrue(callable(getattr(Client, method)), f"missing SDK method {method}")
 

@@ -1,0 +1,476 @@
+package io.harnessdg.dataset.repository;
+
+import java.util.*;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+@Repository
+public class DatasetRepository {
+    private final JdbcTemplate db;
+
+    public DatasetRepository(JdbcTemplate db) {
+        this.db = db;
+    }
+
+    public List<Map<String, Object>> listDatasets(long wid, boolean showWorking, String kw,
+                                                  String modFilter, String stateFilter, String catFilter,
+                                                  String tagFilter, String kindFilter, String domainFilter,
+                                                  String orderClause) {
+        return db.queryForList("""
+                SELECT latest.*,
+                       pub.number AS published_number,
+                       pub.id AS published_revision_id
+                FROM (
+                    SELECT DISTINCT ON (c.dataset_id) c.*
+                    FROM catalog c
+                    WHERE c.workspace_id = ?
+                      AND (? OR (NOT c.archived AND c.state = 'PUBLISHED'))
+                    ORDER BY c.dataset_id,
+                             CASE WHEN ? THEN c.number ELSE (CASE WHEN c.state = 'PUBLISHED' THEN c.number ELSE -1 END) END DESC
+                ) latest
+                LEFT JOIN revision pub ON pub.id = latest.default_revision_id AND pub.state = 'PUBLISHED'
+                WHERE (lower(latest.title) LIKE ? OR lower(latest.slug) LIKE ? OR lower(latest.task) LIKE ?
+                       OR lower(latest.owner_name) LIKE ? OR lower(latest.tags) LIKE ?
+                       OR lower(latest.category) LIKE ? OR lower(latest.master_domain) LIKE ?
+                       OR lower(latest.readme_md) LIKE ?)
+                  AND (? = '' OR latest.modality = ?)
+                  AND (? = '' OR (? = 'ARCHIVED' AND latest.archived) OR (NOT latest.archived AND latest.state = ?))
+                  AND (? = '' OR latest.category = ?)
+                  AND (? = '' OR lower(latest.tags) LIKE ?)
+                  AND (? = '' OR latest.dataset_kind = ?)
+                  AND (? = '' OR latest.master_domain = ?)
+                ORDER BY\s""" + orderClause,
+                wid, showWorking, showWorking,
+                kw, kw, kw, kw, kw, kw, kw, kw,
+                modFilter, modFilter,
+                stateFilter, stateFilter, stateFilter,
+                catFilter, catFilter,
+                tagFilter, "%" + tagFilter + "%",
+                kindFilter, kindFilter,
+                domainFilter, domainFilter);
+    }
+
+    public String findWorkspaceCode(long wid) {
+        return db.queryForObject("SELECT code FROM workspace WHERE id=?", String.class, wid);
+    }
+
+    public int countSlug(long wid, String candidate) {
+        Integer exists = db.queryForObject(
+                "SELECT count(*) FROM dataset WHERE workspace_id=? AND slug=?",
+                Integer.class, wid, candidate);
+        return exists == null ? 0 : exists;
+    }
+
+    public long insertDataset(long wid, String slug, String ownerName, long ownerId,
+                              String kind, String domain, String entityKey) {
+        return db.queryForObject("""
+                INSERT INTO dataset(workspace_id, slug, owner_name, owner_id, dataset_kind, master_domain, entity_key_field)
+                VALUES (?,?,?,?,?,?,?) RETURNING id
+                """, Long.class, wid, slug, ownerName, ownerId, kind, domain, entityKey);
+    }
+
+    public void verifyPublishedSchemaVersion(long schemaVersionId, long wid) {
+        db.queryForObject("""
+                SELECT sv.id FROM schema_version sv JOIN dataset_schema s ON s.id=sv.schema_id
+                WHERE sv.id=? AND s.workspace_id=? AND sv.state='PUBLISHED'
+                """, Long.class, schemaVersionId, wid);
+    }
+
+    public long insertInitialRevision(long did, String title, String modality, String category, String task,
+                                      String summary, String readmeMd, String source, String license, String tags,
+                                      Long verifiedSvId, String specJson, String specDigest, long createdBy) {
+        return db.queryForObject("""
+                INSERT INTO revision(
+                    dataset_id, number, state, generation, title, modality, category, task, summary, readme_md,
+                    source, license, tags, schema_version_id, spec_snapshot, spec_digest, created_by
+                ) VALUES (?,1,'DRAFT',1,?,?,?,?,?,?,?,?,?, ?,?::jsonb,?,?) RETURNING id
+                """, Long.class, did, title, modality, category, task, summary, readmeMd,
+                source, license, tags, verifiedSvId, specJson, specDigest, createdBy);
+    }
+
+    public Map<String, Object> findDataset(long did, long wid) {
+        return db.queryForMap("SELECT * FROM dataset WHERE id=? AND workspace_id=?", did, wid);
+    }
+
+    public List<Map<String, Object>> listDatasetVersions(long did, boolean showWorking) {
+        return db.queryForList("""
+                SELECT r.id, r.number, r.state, r.generation, r.published_at, r.withdrawn_at, r.withdraw_reason,
+                       r.manifest_digest, r.spec_digest, r.parent_revision_id, r.rollback_from_revision_id,
+                       r.change_summary
+                FROM revision r
+                WHERE r.dataset_id = ? AND (? OR r.state = 'PUBLISHED')
+                ORDER BY r.number DESC
+                """, did, showWorking);
+    }
+
+    public Map<String, Object> findCatalogRevision(long rid, long did, long wid, boolean showWorking) {
+        return db.queryForMap("""
+                SELECT * FROM catalog WHERE id=? AND dataset_id=? AND workspace_id=?
+                  AND (? OR (NOT archived AND state='PUBLISHED'))
+                """, rid, did, wid, showWorking);
+    }
+
+    public Map<String, Object> findCatalogRevisionAny(long rid, long did, long wid) {
+        return db.queryForMap("SELECT * FROM catalog WHERE id=? AND dataset_id=? AND workspace_id=?", rid, did, wid);
+    }
+
+    public List<Map<String, Object>> listBriefVersions(long did, long wid, boolean showWorking) {
+        return db.queryForList("""
+                SELECT r.id, r.number, r.state, r.generation, r.parent_revision_id
+                FROM revision r JOIN dataset d ON d.id=r.dataset_id
+                WHERE d.id=? AND d.workspace_id=? AND (? OR (NOT d.archived AND r.state='PUBLISHED'))
+                ORDER BY r.number DESC
+                """, did, wid, showWorking);
+    }
+
+    public List<Map<String, Object>> listBatches(long rid) {
+        return db.queryForList("""
+                SELECT id, code, source_label, new_generation, file_count, row_count, sample_count,
+                       total_bytes, manifest_digest, created_at
+                FROM ingest_batch WHERE revision_id=? ORDER BY id DESC LIMIT 20
+                """, rid);
+    }
+
+    public List<Map<String, Object>> listUpstreamLineage(long wid, long did) {
+        return db.queryForList("""
+                SELECT l.id, l.relation_type, l.transform_summary, l.created_at, l.job_id,
+                       l.source_dataset_id AS dataset_id, l.source_revision_id AS revision_id,
+                       sd.slug, sd.dataset_kind, sd.master_domain,
+                       coalesce(sr.title, sd.slug) AS title, sr.number AS version_number,
+                       j.code AS job_code, j.name AS job_name
+                FROM dataset_lineage l
+                JOIN dataset sd ON sd.id = l.source_dataset_id
+                LEFT JOIN revision sr ON sr.id = l.source_revision_id
+                LEFT JOIN ai_governance_job j ON j.id = l.job_id
+                WHERE l.workspace_id = ? AND l.target_dataset_id = ?
+                ORDER BY l.id
+                """, wid, did);
+    }
+
+    public List<Map<String, Object>> listDownstreamLineage(long wid, long did) {
+        return db.queryForList("""
+                SELECT l.id, l.relation_type, l.transform_summary, l.created_at, l.job_id,
+                       l.target_dataset_id AS dataset_id, l.target_revision_id AS revision_id,
+                       td.slug, td.dataset_kind, td.master_domain,
+                       coalesce(tr.title, td.slug) AS title, tr.number AS version_number,
+                       j.code AS job_code, j.name AS job_name
+                FROM dataset_lineage l
+                JOIN dataset td ON td.id = l.target_dataset_id
+                LEFT JOIN revision tr ON tr.id = l.target_revision_id
+                LEFT JOIN ai_governance_job j ON j.id = l.job_id
+                WHERE l.workspace_id = ? AND l.source_dataset_id = ?
+                ORDER BY l.id
+                """, wid, did);
+    }
+
+    public List<Map<String, Object>> listManifest(long rid, String subset, String split, String pathPrefix) {
+        return db.queryForList("""
+                SELECT m.id AS entry_id, m.asset_id AS id, m.subset, m.split, m.path, m.path AS filename,
+                       m.modality, m.sample_id, m.batch_id,
+                       a.sha256, a.bytes, a.kind, a.row_count, a.missing_rows, a.duplicate_rows, a.metadata,
+                       b.code AS batch_code
+                FROM manifest_entry m
+                JOIN asset a ON a.id = m.asset_id
+                LEFT JOIN ingest_batch b ON b.id = m.batch_id
+                WHERE m.revision_id = ?
+                  AND (? = '' OR m.subset = ?)
+                  AND (? = '' OR m.split = ?)
+                  AND (? = '' OR m.path LIKE ?)
+                ORDER BY m.subset, m.split, m.path
+                """, rid, subset, subset, split, split, pathPrefix, pathPrefix + "%");
+    }
+
+    public Map<String, Object> findRevisionSpec(long rid, long did, long wid, boolean showWorking) {
+        return db.queryForMap("""
+                SELECT r.id AS revision_id, r.generation, r.schema_version_id, r.spec_digest, r.spec_snapshot
+                FROM revision r JOIN dataset d ON d.id=r.dataset_id
+                WHERE r.id=? AND d.id=? AND d.workspace_id=? AND (? OR (NOT d.archived AND r.state='PUBLISHED'))
+                """, rid, did, wid, showWorking);
+    }
+
+    public Map<String, Object> findRevisionManifestMeta(long rid, long did, long wid, boolean showWorking) {
+        return db.queryForMap("""
+                SELECT r.id, r.number, r.state, r.generation, r.manifest_digest, r.spec_digest, r.spec_snapshot
+                FROM revision r JOIN dataset d ON d.id=r.dataset_id
+                WHERE r.id=? AND d.id=? AND d.workspace_id=? AND (? OR (NOT d.archived AND r.state='PUBLISHED'))
+                """, rid, did, wid, showWorking);
+    }
+
+    public List<Map<String, Object>> listRelatedEntries(long rid, String subset, String split) {
+        return db.queryForList("""
+                SELECT DISTINCT m.id AS entry_id, m.asset_id AS id, m.subset, m.split, m.path,
+                       m.modality, m.sample_id, a.sha256, a.bytes, a.kind
+                FROM sample_link sl
+                JOIN manifest_entry src ON src.id = sl.source_entry_id
+                JOIN manifest_entry m ON m.id = sl.target_entry_id
+                JOIN asset a ON a.id = m.asset_id
+                WHERE sl.revision_id = ?
+                  AND (? = '' OR src.subset = ?)
+                  AND (? = '' OR src.split = ?)
+                """, rid, subset, subset, split, split);
+    }
+
+    public void updateRevisionCard(long rid, String title, String modality, String category, String task,
+                                   String summary, String readmeMd, String source, String license, String tags,
+                                   String changeSummary, long newGen) {
+        db.update("""
+                UPDATE revision SET title=?, modality=?, category=?, task=?, summary=?, readme_md=?, source=?, license=?, tags=?,
+                change_summary=?, generation=?, updated_at=clock_timestamp() WHERE id=?
+                """, title, modality, category, task, summary, readmeMd, source, license, tags, changeSummary, newGen, rid);
+    }
+
+    public void updateRevisionReadme(long rid, String readmeMd, long newGen) {
+        db.update("UPDATE revision SET readme_md=?, generation=?, updated_at=clock_timestamp() WHERE id=?",
+                readmeMd, newGen, rid);
+    }
+
+    public int countManifestPath(long rid, String subset, String split, String path) {
+        Integer exists = db.queryForObject(
+                "SELECT count(*) FROM manifest_entry WHERE revision_id=? AND subset=? AND split=? AND path=?",
+                Integer.class, rid, subset, split, path);
+        return exists == null ? 0 : exists;
+    }
+
+    public void insertAsset(UUID assetId, long wid, String storageKey, String sha256, long bytes, String kind) {
+        db.update("""
+                INSERT INTO asset(id, workspace_id, storage_key, sha256, bytes, kind, row_count, missing_rows, duplicate_rows, metadata)
+                VALUES (?,?,?,?,?,?,0,0,0,'{}'::jsonb)
+                """, assetId, wid, storageKey, sha256, bytes, kind);
+    }
+
+    public void updateAssetCounts(UUID assetId, int rows, int missing, int dup) {
+        db.update("UPDATE asset SET row_count=?, missing_rows=?, duplicate_rows=? WHERE id=?",
+                rows, missing, dup, assetId);
+    }
+
+    public void updateAssetMetadata(UUID assetId, String metadataJson) {
+        db.update("UPDATE asset SET metadata=?::jsonb WHERE id=?", metadataJson, assetId);
+    }
+
+    public long insertManifestEntry(long rid, UUID assetId, String subset, String split,
+                                    String path, String modality, String sampleId) {
+        return db.queryForObject("""
+                INSERT INTO manifest_entry(revision_id, asset_id, subset, split, path, modality, sample_id)
+                VALUES (?,?,?,?,?,?,?) RETURNING id
+                """, Long.class, rid, assetId, subset, split, path, modality, sampleId);
+    }
+
+    public void updateRevisionDigestAndGen(long rid, long newGen, String digest) {
+        db.update("UPDATE revision SET generation=?, manifest_digest=?, updated_at=clock_timestamp() WHERE id=?",
+                newGen, digest, rid);
+    }
+
+    public int countSampleLinks(long rid, long entryId) {
+        Integer refs = db.queryForObject(
+                "SELECT count(*) FROM sample_link WHERE revision_id=? AND target_entry_id=?",
+                Integer.class, rid, entryId);
+        return refs == null ? 0 : refs;
+    }
+
+    public String deleteManifestEntryReturning(long entryId, long rid) {
+        return db.queryForObject(
+                "DELETE FROM manifest_entry WHERE id=? AND revision_id=? RETURNING path || ' · ' || asset_id::text",
+                String.class, entryId, rid);
+    }
+
+    public void updateRevisionSpec(long rid, long schemaVersionId, String specJson, String specDigest) {
+        db.update("""
+                UPDATE revision SET schema_version_id=?, spec_snapshot=?::jsonb, spec_digest=?
+                WHERE id=?
+                """, schemaVersionId, specJson, specDigest, rid);
+    }
+
+    public List<Map<String, Object>> findFieldRowsForValidation(long rid, String fieldCode) {
+        return db.queryForList("""
+                SELECT m.path, dr.ordinal, dr.payload->>? AS val
+                FROM data_row dr JOIN manifest_entry m ON m.asset_id = dr.asset_id
+                WHERE m.revision_id = ? AND jsonb_exists(dr.payload, ?)
+                """, fieldCode, rid, fieldCode);
+    }
+
+    public void lockDataset(long did, long wid) {
+        db.queryForObject("SELECT id FROM dataset WHERE id=? AND workspace_id=? FOR UPDATE", Long.class, did, wid);
+    }
+
+    public Map<String, Object> lockDatasetArchived(long did, long wid) {
+        return db.queryForMap("SELECT archived FROM dataset WHERE id=? AND workspace_id=? FOR UPDATE", did, wid);
+    }
+
+    public Map<String, Object> findRevision(long rid, long did) {
+        return db.queryForMap("SELECT * FROM revision WHERE id=? AND dataset_id=?", rid, did);
+    }
+
+    public int maxRevisionNumber(long did) {
+        return Optional.ofNullable(db.queryForObject("SELECT max(number) FROM revision WHERE dataset_id=?", Integer.class, did)).orElse(0);
+    }
+
+    public int maxPublishedRevisionNumber(long did) {
+        return Optional.ofNullable(db.queryForObject("SELECT max(number) FROM revision WHERE dataset_id=? AND state='PUBLISHED'", Integer.class, did)).orElse(0);
+    }
+
+    public long forkRevision(long srcRid, int nextNum, Long rollbackFrom, String changeSummary, long actorId) {
+        return db.queryForObject("""
+                INSERT INTO revision(
+                    dataset_id, number, state, generation, parent_revision_id, rollback_from_revision_id,
+                    title, modality, category, task, summary, readme_md, source, license, tags,
+                    schema_version_id, spec_snapshot, spec_digest, manifest_digest, change_summary, created_by
+                )
+                SELECT dataset_id, ?, 'DRAFT', 1, id, ?,
+                       title, modality, category, task, summary, readme_md, source, license, tags,
+                       schema_version_id, spec_snapshot, spec_digest, manifest_digest, ?, ?
+                FROM revision WHERE id=? RETURNING id
+                """, Long.class, nextNum, rollbackFrom, changeSummary, actorId, srcRid);
+    }
+
+    public void copyManifestEntries(long newRid, long srcRid) {
+        db.update("""
+                INSERT INTO manifest_entry(revision_id, asset_id, subset, split, path, modality, sample_id, batch_id)
+                SELECT ?, asset_id, subset, split, path, modality, sample_id, batch_id
+                FROM manifest_entry WHERE revision_id=?
+                """, newRid, srcRid);
+    }
+
+    public int countActiveTransfers(long rid) {
+        Integer n = db.queryForObject("""
+                SELECT count(*) FROM upload_task WHERE revision_id=?
+                  AND state IN ('TRANSFERRING','PAUSED','UPLOADED','VERIFYING','INGESTING')
+                """, Integer.class, rid);
+        return n == null ? 0 : n;
+    }
+
+    public String findAssetStorageKey(Object assetId) {
+        return db.queryForObject("SELECT storage_key FROM asset WHERE id=?", String.class, assetId);
+    }
+
+    public void submitRevision(long rid, long newGen, String digest, long submittedBy) {
+        db.update("""
+                UPDATE revision SET state='REVIEW', note='', generation=?, manifest_digest=?, submitted_by=?, updated_at=clock_timestamp()
+                WHERE id=?
+                """, newGen, digest, submittedBy, rid);
+    }
+
+    public void rejectRevision(long rid, String note, long newGen) {
+        db.update("""
+                UPDATE revision SET state='DRAFT', note=?, generation=?, updated_at=clock_timestamp()
+                WHERE id=?
+                """, note, newGen, rid);
+    }
+
+    public void publishRevision(long rid, String digest, long publishedBy) {
+        db.update("""
+                UPDATE revision SET state='PUBLISHED', note='', manifest_digest=?,
+                published_by=?, published_at=clock_timestamp(), updated_at=clock_timestamp()
+                WHERE id=?
+                """, digest, publishedBy, rid);
+    }
+
+    public void setDefaultRevision(long did, long rid) {
+        db.update("UPDATE dataset SET default_revision_id=? WHERE id=?", rid, did);
+    }
+
+    public void withdrawRevision(long rid, String note, long withdrawnBy) {
+        db.update("""
+                UPDATE revision SET state='WITHDRAWN', withdraw_reason=?, withdrawn_by=?, withdrawn_at=clock_timestamp(),
+                updated_at=clock_timestamp() WHERE id=?
+                """, note, withdrawnBy, rid);
+    }
+
+    public List<Long> findLatestPublishedRevision(long did) {
+        return db.queryForList("""
+                SELECT id FROM revision WHERE dataset_id=? AND state='PUBLISHED' ORDER BY number DESC LIMIT 1
+                """, Long.class, did);
+    }
+
+    public void replaceDefaultRevision(long did, Long newDefault, long oldRid) {
+        db.update("UPDATE dataset SET default_revision_id=? WHERE id=? AND default_revision_id=?", newDefault, did, oldRid);
+    }
+
+    public void updateDatasetArchived(long did, boolean archive) {
+        db.update("UPDATE dataset SET archived=? WHERE id=?", archive, did);
+    }
+
+    public void pauseActiveUploadTasksForDataset(long did) {
+        db.update("""
+                UPDATE upload_task SET state='PAUSED', error_code='DATASET_ARCHIVED',
+                error_message='数据集已归档，任务已暂停', updated_at=now()
+                WHERE dataset_id=? AND state IN ('PREFLIGHT','PENDING_CONFIRM','TRANSFERRING','UPLOADED')
+                """, did);
+    }
+
+    public Map<String, Object> findVisibleAsset(long wid, long did, long rid, UUID assetId, boolean showWorking) {
+        return db.queryForMap("""
+                SELECT m.path, a.sha256, a.bytes, a.storage_key, a.row_count
+                FROM manifest_entry m
+                JOIN asset a ON a.id = m.asset_id
+                JOIN revision r ON r.id = m.revision_id
+                JOIN dataset d ON d.id = r.dataset_id
+                WHERE d.workspace_id=? AND d.id=? AND r.id=? AND a.id=?
+                  AND NOT d.archived AND r.state <> 'WITHDRAWN'
+                  AND (? OR r.state = 'PUBLISHED')
+                LIMIT 1
+                """, wid, did, rid, assetId, showWorking);
+    }
+
+    public List<String> listAssetRowsPage(UUID assetId, int offset) {
+        return db.queryForList("""
+                SELECT payload::text FROM data_row WHERE asset_id=? AND ordinal>? ORDER BY ordinal LIMIT 20
+                """, String.class, assetId, offset);
+    }
+
+    public List<String> listWorkspaceAssetKeys(long wid) {
+        return db.queryForList("SELECT storage_key FROM asset WHERE workspace_id=?", String.class, wid);
+    }
+
+    public List<Map<String, Object>> listEventsAdmin(long wid, Long datasetId, int limit) {
+        return db.queryForList("""
+                SELECT e.*, d.slug, r.number FROM audit_event e
+                LEFT JOIN dataset d ON e.dataset_id = d.id
+                LEFT JOIN revision r ON e.revision_id = r.id
+                WHERE (e.workspace_id = ? OR e.workspace_id IS NULL)
+                  AND (?::bigint IS NULL OR e.dataset_id = ?)
+                ORDER BY e.id DESC LIMIT ?
+                """, wid, datasetId, datasetId, limit);
+    }
+
+    public List<Map<String, Object>> listEventsReviewer(long wid, Long datasetId, int limit) {
+        return db.queryForList("""
+                SELECT e.*, d.slug, r.number FROM audit_event e
+                LEFT JOIN dataset d ON e.dataset_id = d.id
+                LEFT JOIN revision r ON e.revision_id = r.id
+                WHERE e.workspace_id = ? AND (?::bigint IS NULL OR e.dataset_id = ?)
+                ORDER BY e.id DESC LIMIT ?
+                """, wid, datasetId, datasetId, limit);
+    }
+
+    public List<Map<String, Object>> listEventsEditor(long wid, Long datasetId, long userId, int limit) {
+        return db.queryForList("""
+                SELECT e.*, d.slug, r.number FROM audit_event e
+                LEFT JOIN dataset d ON e.dataset_id = d.id
+                LEFT JOIN revision r ON e.revision_id = r.id
+                WHERE e.workspace_id = ? AND (?::bigint IS NULL OR e.dataset_id = ?)
+                  AND (e.actor_id = ? OR d.owner_id = ? OR EXISTS (
+                      SELECT 1 FROM revision_contributor rc JOIN revision rx ON rx.id=rc.revision_id
+                      WHERE rx.dataset_id = e.dataset_id AND rc.user_id = ?
+                  ))
+                ORDER BY e.id DESC LIMIT ?
+                """, wid, datasetId, datasetId, userId, userId, userId, limit);
+    }
+
+    public List<Map<String, Object>> listEventsDictAdmin(long wid, int limit) {
+        return db.queryForList("""
+                SELECT e.*, NULL::text AS slug, NULL::int AS number FROM audit_event e
+                WHERE e.workspace_id = ? AND e.resource_type IN ('dictionary','dict_version','field_def','dataset_schema','schema_version')
+                ORDER BY e.id DESC LIMIT ?
+                """, wid, limit);
+    }
+
+    public List<Map<String, Object>> listEventsReader(long wid, long userId, int limit) {
+        return db.queryForList("""
+                SELECT e.*, d.slug, r.number FROM audit_event e
+                LEFT JOIN dataset d ON e.dataset_id = d.id
+                LEFT JOIN revision r ON e.revision_id = r.id
+                WHERE e.workspace_id = ? AND e.actor_id = ?
+                ORDER BY e.id DESC LIMIT ?
+                """, wid, userId, limit);
+    }
+}
