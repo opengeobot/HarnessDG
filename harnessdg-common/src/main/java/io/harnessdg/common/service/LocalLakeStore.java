@@ -41,6 +41,146 @@ public class LocalLakeStore implements StorageService {
         return "raw/" + workspaceId + "/" + id.substring(0, 2) + "/" + id;
     }
 
+    public static String casStorageKey(long workspaceId, String sha256) {
+        String s = sha256.toLowerCase(Locale.ROOT);
+        return "cas/" + workspaceId + "/" + s.substring(0, 2) + "/" + s.substring(2, 4) + "/" + s;
+    }
+
+    @Override
+    public Path resolveKeyPath(String storageKey) {
+        return keyToPath(storageKey);
+    }
+
+    @Override
+    public CasWriteResult storeCasFromFile(long workspaceId, Path sourceFile, String expectedSha256, int chunkSizeBytes) {
+        if (sourceFile == null || !Files.isRegularFile(sourceFile, LinkOption.NOFOLLOW_LINKS)) {
+            throw new ApiError(409, "ASSET_CORRUPTED", "源原件缺失，无法写入 CAS");
+        }
+        int safeChunkSize = chunkSizeBytes > 0 ? chunkSizeBytes : 8 * 1024 * 1024;
+        String sha = expectedSha256 == null ? "" : expectedSha256.strip().toLowerCase(Locale.ROOT);
+        try {
+            long totalBytes = Files.size(sourceFile);
+            MessageDigest fullMd = MessageDigest.getInstance("SHA-256");
+            MessageDigest chunkMd = MessageDigest.getInstance("SHA-256");
+            List<String> chunkDigests = new ArrayList<>();
+            long chunkWritten = 0;
+
+            String tempName = ".tmp-" + UUID.randomUUID();
+            Path tmpDir = root.resolve("cas").resolve(String.valueOf(workspaceId)).resolve(".tmp");
+            Files.createDirectories(tmpDir);
+            Path tmpFile = tmpDir.resolve(tempName);
+
+            try (var in = Files.newInputStream(sourceFile, LinkOption.NOFOLLOW_LINKS);
+                 var out = Files.newOutputStream(tmpFile, StandardOpenOption.CREATE_NEW)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    fullMd.update(buf, 0, n);
+                    int off = 0;
+                    while (off < n) {
+                        int take = (int) Math.min(n - off, safeChunkSize - chunkWritten);
+                        chunkMd.update(buf, off, take);
+                        chunkWritten += take;
+                        off += take;
+                        if (chunkWritten == safeChunkSize) {
+                            chunkDigests.add(HexFormat.of().formatHex(chunkMd.digest()));
+                            chunkMd.reset();
+                            chunkWritten = 0;
+                        }
+                    }
+                    out.write(buf, 0, n);
+                }
+                if (chunkWritten > 0) {
+                    chunkDigests.add(HexFormat.of().formatHex(chunkMd.digest()));
+                }
+            }
+            // fsync before placing into immutable CAS path
+            try (var ch = java.nio.channels.FileChannel.open(tmpFile, StandardOpenOption.WRITE)) {
+                ch.force(true);
+            }
+            String actualSha = HexFormat.of().formatHex(fullMd.digest());
+            if (!sha.isEmpty() && !actualSha.equalsIgnoreCase(sha)) {
+                deleteQuietly(tmpFile);
+                throw new ApiError(409, "ASSET_CORRUPTED", "写入 CAS 时 SHA-256 校验不匹配");
+            }
+            String key = casStorageKey(workspaceId, actualSha);
+            Path dest = keyToPath(key);
+            Files.createDirectories(dest.getParent());
+            boolean dedup = false;
+            if (Files.isRegularFile(dest, LinkOption.NOFOLLOW_LINKS)) {
+                if (Files.size(dest) == totalBytes) {
+                    deleteQuietly(tmpFile);
+                    dedup = true;
+                } else {
+                    deleteQuietly(tmpFile);
+                    throw new ApiError(409, "ASSET_CORRUPTED", "CAS 既有对象长度异常：" + actualSha);
+                }
+            } else {
+                try {
+                    Files.move(tmpFile, dest, StandardCopyOption.ATOMIC_MOVE);
+                } catch (FileAlreadyExistsException ex) {
+                    deleteQuietly(tmpFile);
+                    dedup = true;
+                } catch (AtomicMoveNotSupportedException ex) {
+                    Files.move(tmpFile, dest, StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+            return new CasWriteResult(key, actualSha, totalBytes, chunkDigests, safeChunkSize, dedup);
+        } catch (ApiError ae) {
+            throw ae;
+        } catch (Exception ex) {
+            throw new ApiError(503, "CAS_WRITE_FAILED", "写入 CAS 存储失败：" + ex.getMessage());
+        }
+    }
+
+    @Override
+    public Path resolveForRange(String storageKey, String expectedSha256, long rangeStart, long rangeEnd,
+                                List<String> chunkDigests, int chunkSizeBytes) {
+        if (chunkDigests == null || chunkDigests.isEmpty() || chunkSizeBytes <= 0) {
+            return resolveVerified(storageKey, expectedSha256);
+        }
+        Path p = keyToPath(storageKey);
+        try {
+            if (Files.isSymbolicLink(p.getParent()) || !Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) {
+                throw new ApiError(409, "ASSET_CORRUPTED", "原件缺失，请联系管理员核查恢复");
+            }
+            long fileSize = Files.size(p);
+            int expectedChunks = (int) Math.max(1, (fileSize + chunkSizeBytes - 1) / chunkSizeBytes);
+            if (chunkDigests.size() != expectedChunks) {
+                return resolveVerified(storageKey, expectedSha256);
+            }
+            long safeStart = Math.max(0L, Math.min(rangeStart, Math.max(0L, fileSize - 1)));
+            long safeEnd = Math.max(safeStart, Math.min(rangeEnd, Math.max(0L, fileSize - 1)));
+            int firstChunk = (int) (safeStart / chunkSizeBytes);
+            int lastChunk = (int) (safeEnd / chunkSizeBytes);
+            try (var raf = new RandomAccessFile(p.toFile(), "r")) {
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                byte[] buf = new byte[65536];
+                for (int ci = firstChunk; ci <= lastChunk; ci++) {
+                    long offset = (long) ci * chunkSizeBytes;
+                    long remaining = Math.min(chunkSizeBytes, fileSize - offset);
+                    raf.seek(offset);
+                    md.reset();
+                    while (remaining > 0) {
+                        int n = raf.read(buf, 0, (int) Math.min(buf.length, remaining));
+                        if (n < 0) throw new IOException("Unexpected EOF");
+                        md.update(buf, 0, n);
+                        remaining -= n;
+                    }
+                    String actual = HexFormat.of().formatHex(md.digest());
+                    if (!actual.equalsIgnoreCase(chunkDigests.get(ci))) {
+                        throw new ApiError(409, "ASSET_CORRUPTED", "原件分块 #" + ci + " SHA-256 校验失败，已阻断读取");
+                    }
+                }
+            }
+            return p;
+        } catch (ApiError ae) {
+            throw ae;
+        } catch (Exception ex) {
+            throw new ApiError(409, "ASSET_CORRUPTED", "原件分块校验失败，请联系管理员核查恢复");
+        }
+    }
+
     Path keyToPath(String storageKey) {
         if (storageKey == null || storageKey.isBlank() || storageKey.contains("..")) {
             throw new ApiError(409, "ASSET_CORRUPTED", "存储键无效");
@@ -404,14 +544,18 @@ public class LocalLakeStore implements StorageService {
             }
         }
         List<String> orphaned = new ArrayList<>();
-        Path wsRaw = root.resolve("raw").resolve(String.valueOf(workspaceId));
-        if (Files.isDirectory(wsRaw)) {
-            try (Stream<Path> walk = Files.walk(wsRaw)) {
-                walk.filter(Files::isRegularFile).forEach(f -> {
-                    String key = root.relativize(f).toString().replace('\\', '/');
-                    if (!refSet.contains(key)) orphaned.add(key);
-                });
-            } catch (IOException ignored) {}
+        for (String bucket : new String[]{"raw", "cas", "parquet", "sidecar"}) {
+            Path wsDir = root.resolve(bucket).resolve(String.valueOf(workspaceId));
+            if (Files.isDirectory(wsDir)) {
+                try (Stream<Path> walk = Files.walk(wsDir)) {
+                    walk.filter(Files::isRegularFile)
+                            .filter(f -> !f.getParent().getFileName().toString().startsWith("."))
+                            .forEach(f -> {
+                                String key = root.relativize(f).toString().replace('\\', '/');
+                                if (!refSet.contains(key)) orphaned.add(key);
+                            });
+                } catch (IOException ignored) {}
+            }
         }
         return Map.of(
                 "workspace_id", workspaceId,
