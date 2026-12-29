@@ -92,6 +92,22 @@ class SdkTest(unittest.TestCase):
         ]:
             self.assertTrue(callable(getattr(Client, method)), f"missing SDK method {method}")
 
+    def test_list_skills_builds_query_without_name_error(self):
+        from harnessdg_sdk.client import Client
+        c = Client("http://127.0.0.1:1", workspace_id=1)
+        captured = {}
+        def fake_json(method, path, body=None, headers=None):
+            captured["method"] = method
+            captured["path"] = path
+            return []
+        c.json = fake_json
+        res = c.list_skills(q="clean", mode="DERIVED_DATASET", scope="all")
+        self.assertEqual(res, [])
+        self.assertEqual(captured["method"], "GET")
+        self.assertIn("q=clean", captured["path"])
+        self.assertIn("mode=DERIVED_DATASET", captured["path"])
+        self.assertIn("scope=all", captured["path"])
+
 
 if __name__ == "__main__":
     unittest.main()

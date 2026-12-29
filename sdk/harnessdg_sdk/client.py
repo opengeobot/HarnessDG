@@ -412,7 +412,7 @@ class Client:
                          {"change_note": change_note})
 
     def list_skills(self, q: str = "", mode: str = "", scope: str = "all") -> list:
-        params = urllib.parse.urlencode({"q": q, "mode": mode, "scope": scope})
+        params = parse.urlencode({"q": q, "mode": mode, "scope": scope})
         return self.json("GET", self._ws(f"/ai/skills?{params}"))
 
     def get_skill(self, skill_id: int) -> dict:
