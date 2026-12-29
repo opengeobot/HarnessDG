@@ -107,6 +107,9 @@ class Client:
     def _ws(self, path: str) -> str:
         return f"/api/v2/workspaces/{self.workspace_id}{path}"
 
+    def _ws_v3(self, path: str) -> str:
+        return f"/api/v3/workspaces/{self.workspace_id}{path}"
+
     def request_raw(
         self,
         method: str,
@@ -417,6 +420,121 @@ class Client:
     def lineage(self, slug_or_id: str | int) -> dict:
         did = self.dataset(slug_or_id).id
         return self.json("GET", self._ws(f"/ai/datasets/{did}/lineage"))
+
+    # ---- V3 Branches, Tags, Merge Requests, Quality, ACL, Share Views, Tokens & Contrib ----
+
+    def list_branches(self, slug_or_id: str | int) -> list:
+        did = self.dataset(slug_or_id).id
+        return self.json("GET", self._ws_v3(f"/datasets/{did}/branches"))
+
+    def create_branch(self, slug_or_id: str | int, name: str, from_revision_id: Optional[int] = None,
+                      is_protected: bool = False, create_draft: bool = True) -> dict:
+        did = self.dataset(slug_or_id).id
+        body: Dict[str, object] = {"name": name, "is_protected": is_protected, "create_draft": create_draft}
+        if from_revision_id is not None:
+            body["from_revision_id"] = from_revision_id
+        return self.json("POST", self._ws_v3(f"/datasets/{did}/branches"), body)
+
+    def fast_publish_branch(self, slug_or_id: str | int, branch_id: int, revision_id: int) -> dict:
+        did = self.dataset(slug_or_id).id
+        return self.json("POST", self._ws_v3(f"/datasets/{did}/branches/{branch_id}/revisions/{revision_id}/fast-publish"))
+
+    def list_tags(self, slug_or_id: str | int) -> list:
+        did = self.dataset(slug_or_id).id
+        return self.json("GET", self._ws_v3(f"/datasets/{did}/tags"))
+
+    def create_tag(self, slug_or_id: str | int, name: str, revision_id: int, note: str = "") -> dict:
+        did = self.dataset(slug_or_id).id
+        return self.json("POST", self._ws_v3(f"/datasets/{did}/tags"), {"name": name, "revision_id": revision_id, "note": note})
+
+    def list_merge_requests(self, slug_or_id: str | int, state: str = "") -> list:
+        did = self.dataset(slug_or_id).id
+        qs = f"?state={parse.quote(state)}" if state else ""
+        return self.json("GET", self._ws_v3(f"/datasets/{did}/merge-requests{qs}"))
+
+    def create_merge_request(self, slug_or_id: str | int, source_branch_id: int,
+                             target_branch_id: Optional[int] = None, title: str = "") -> dict:
+        did = self.dataset(slug_or_id).id
+        body: Dict[str, object] = {"source_branch_id": source_branch_id, "title": title}
+        if target_branch_id is not None:
+            body["target_branch_id"] = target_branch_id
+        return self.json("POST", self._ws_v3(f"/datasets/{did}/merge-requests"), body)
+
+    def approve_merge_request(self, slug_or_id: str | int, mr_id: int) -> dict:
+        did = self.dataset(slug_or_id).id
+        return self.json("POST", self._ws_v3(f"/datasets/{did}/merge-requests/{mr_id}/approve"))
+
+    def merge_merge_request(self, slug_or_id: str | int, mr_id: int) -> dict:
+        did = self.dataset(slug_or_id).id
+        return self.json("POST", self._ws_v3(f"/datasets/{did}/merge-requests/{mr_id}/merge"))
+
+    def quality_report(self, slug_or_id: str | int, revision_id: int) -> dict:
+        did = self.dataset(slug_or_id).id
+        return self.json("GET", self._ws_v3(f"/datasets/{did}/revisions/{revision_id}/quality/report"))
+
+    def evaluate_quality(self, slug_or_id: str | int, revision_id: int) -> dict:
+        did = self.dataset(slug_or_id).id
+        return self.json("POST", self._ws_v3(f"/datasets/{did}/revisions/{revision_id}/quality/evaluate"))
+
+    def waive_quality_warning(self, slug_or_id: str | int, revision_id: int, rule_code: str, reason: str,
+                              scope_key: str = "*") -> dict:
+        did = self.dataset(slug_or_id).id
+        return self.json("POST", self._ws_v3(f"/datasets/{did}/revisions/{revision_id}/quality/waivers"), {
+            "rule_code": rule_code, "severity": "WARNING", "reason": reason, "scope_key": scope_key,
+        })
+
+    def lineage_v3(self, slug_or_id: str | int, depth: int = 5) -> dict:
+        did = self.dataset(slug_or_id).id
+        return self.json("GET", self._ws_v3(f"/datasets/{did}/lineage?depth={depth}"))
+
+    def rerun_governance_with_latest(self, job_id: str) -> dict:
+        return self.json("POST", self._ws_v3(f"/ai/governance/jobs/{job_id}/rerun-with-latest"))
+
+    def list_share_views(self, slug_or_id: str | int) -> list:
+        did = self.dataset(slug_or_id).id
+        return self.json("GET", self._ws_v3(f"/datasets/{did}/share-views"))
+
+    def create_share_view(self, slug_or_id: str | int, payload: dict) -> dict:
+        did = self.dataset(slug_or_id).id
+        return self.json("POST", self._ws_v3(f"/datasets/{did}/share-views"), payload)
+
+    def revoke_share_view(self, slug_or_id: str | int, sv_id: int) -> dict:
+        did = self.dataset(slug_or_id).id
+        return self.json("POST", self._ws_v3(f"/datasets/{did}/share-views/{sv_id}/revoke"))
+
+    def list_tokens(self, token_type: str = "") -> list:
+        qs = f"?token_type={parse.quote(token_type)}" if token_type else ""
+        return self.json("GET", self._ws_v3(f"/tokens{qs}"))
+
+    def create_token(self, payload: dict) -> dict:
+        return self.json("POST", self._ws_v3("/tokens"), payload)
+
+    def revoke_token(self, token_id: int) -> dict:
+        return self.json("POST", self._ws_v3(f"/tokens/{token_id}/revoke"))
+
+    def share_query(self, share_id: str, share_token: str, body: Optional[dict] = None,
+                    passcode: str = "", user_token: str = "") -> dict:
+        hdrs: Dict[str, str] = {"Authorization": f"Bearer {share_token}"}
+        if passcode:
+            hdrs["X-Share-Passcode"] = passcode
+        if user_token:
+            hdrs["X-User-Authorization"] = f"Bearer {user_token}"
+        _, raw, _ = self.request_raw("POST", f"/api/v3/shares/{share_id}/query", body=body or {}, headers=hdrs, allow_refresh=False)
+        return json.loads(raw.decode("utf-8"))
+
+    def share_accept_dua(self, share_id: str, share_token: str, passcode: str = "", user_token: str = "") -> dict:
+        hdrs: Dict[str, str] = {"Authorization": f"Bearer {share_token}"}
+        if passcode:
+            hdrs["X-Share-Passcode"] = passcode
+        if user_token:
+            hdrs["X-User-Authorization"] = f"Bearer {user_token}"
+        _, raw, _ = self.request_raw("POST", f"/api/v3/shares/{share_id}/accept-dua", body={}, headers=hdrs, allow_refresh=False)
+        return json.loads(raw.decode("utf-8"))
+
+    def contrib_create_session(self, contrib_token: str, title: str = "", note: str = "") -> dict:
+        hdrs = {"Authorization": f"Bearer {contrib_token}"}
+        _, raw, _ = self.request_raw("POST", "/api/v3/contrib/sessions", body={"title": title, "note": note}, headers=hdrs, allow_refresh=False)
+        return json.loads(raw.decode("utf-8"))
 
     # --- AI Data Governance Extension APIs ---
     def governance_providers(self) -> list:

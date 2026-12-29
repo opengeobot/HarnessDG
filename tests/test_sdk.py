@@ -207,6 +207,20 @@ class SdkTest(unittest.TestCase):
             self.assertEqual((Path(tmp) / "default/validation/data.csv").read_bytes(), d2)
             self.assertTrue(verify_receipt_dir(tmp)["ok"])
 
+    def test_v3_sdk_and_cli_commands_exist(self):
+        from harnessdg_sdk.client import Client
+        for method in [
+            "list_branches", "create_branch", "fast_publish_branch",
+            "list_tags", "create_tag",
+            "list_merge_requests", "create_merge_request", "approve_merge_request", "merge_merge_request",
+            "quality_report", "evaluate_quality", "waive_quality_warning",
+            "lineage_v3", "rerun_governance_with_latest",
+            "list_share_views", "create_share_view", "revoke_share_view",
+            "list_tokens", "create_token", "revoke_token",
+            "share_query", "share_accept_dua", "contrib_create_session",
+        ]:
+            self.assertTrue(callable(getattr(Client, method)), f"missing V3 SDK method {method}")
+
 
 if __name__ == "__main__":
     unittest.main()

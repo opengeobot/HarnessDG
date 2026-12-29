@@ -200,6 +200,52 @@ def cmd_ai(args):
     return EXIT_OK
 
 
+def cmd_v3(args):
+    c = Client.from_profile(getattr(args, "workspace", None))
+    as_json = bool(getattr(args, "json", False))
+    if args.cmd == "branch":
+        if args.b_cmd == "list":
+            _emit(c.list_branches(args.slug), as_json)
+        elif args.b_cmd == "create":
+            _emit(c.create_branch(args.slug, args.name, from_revision_id=args.from_rev, create_draft=not args.no_draft), as_json)
+    elif args.cmd == "tag":
+        if args.t_cmd == "list":
+            _emit(c.list_tags(args.slug), as_json)
+        elif args.t_cmd == "create":
+            _emit(c.create_tag(args.slug, args.name, args.revision_id, note=args.note or ""), as_json)
+    elif args.cmd == "mr":
+        if args.m_cmd == "list":
+            _emit(c.list_merge_requests(args.slug, state=args.state or ""), as_json)
+        elif args.m_cmd == "create":
+            _emit(c.create_merge_request(args.slug, args.source_branch_id, args.target_branch_id, title=args.title or ""), as_json)
+        elif args.m_cmd == "approve":
+            _emit(c.approve_merge_request(args.slug, args.mr_id), as_json)
+        elif args.m_cmd == "merge":
+            _emit(c.merge_merge_request(args.slug, args.mr_id), as_json)
+    elif args.cmd == "quality":
+        if args.q_cmd == "report":
+            _emit(c.quality_report(args.slug, args.revision_id), as_json)
+        elif args.q_cmd == "eval":
+            _emit(c.evaluate_quality(args.slug, args.revision_id), as_json)
+        elif args.q_cmd == "waive":
+            _emit(c.waive_quality_warning(args.slug, args.revision_id, args.rule_code, args.reason), as_json)
+    elif args.cmd == "token":
+        if args.tok_cmd == "list":
+            _emit(c.list_tokens(token_type=args.type or ""), as_json)
+        elif args.tok_cmd == "revoke":
+            _emit(c.revoke_token(args.token_id), as_json)
+    elif args.cmd == "share":
+        if args.sh_cmd == "list":
+            _emit(c.list_share_views(args.slug), as_json)
+        elif args.sh_cmd == "revoke":
+            _emit(c.revoke_share_view(args.slug, args.share_view_id), as_json)
+    elif args.cmd == "transfer":
+        _emit(c.json("GET", c._ws("/transfers")), as_json)
+    elif args.cmd == "contrib":
+        _emit(c.contrib_create_session(args.token, title=args.title or ""), as_json)
+    return EXIT_OK
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="hdg", description="HarnessDG V2.1 CLI (AI for Science)")
     parser.add_argument("--json", action="store_true")
@@ -292,8 +338,83 @@ def main(argv=None):
     aig_sub.add_parser("providers", parents=[ai_common])
     aig_sub.add_parser("list", parents=[ai_common])
 
+    # V3 commands (branch, tag, mr, quality, token, share, transfer, contrib)
+    p_br = sub.add_parser("branch", parents=[ai_common], help="Manage dataset branches")
+    br_sub = p_br.add_subparsers(dest="b_cmd", required=True)
+    p_brl = br_sub.add_parser("list", parents=[ai_common])
+    p_brl.add_argument("slug")
+    p_brc = br_sub.add_parser("create", parents=[ai_common])
+    p_brc.add_argument("slug")
+    p_brc.add_argument("name")
+    p_brc.add_argument("--from-rev", type=int)
+    p_brc.add_argument("--no-draft", action="store_true")
+
+    p_tag = sub.add_parser("tag", parents=[ai_common], help="Manage immutable dataset tags")
+    tg_sub = p_tag.add_subparsers(dest="t_cmd", required=True)
+    p_tgl = tg_sub.add_parser("list", parents=[ai_common])
+    p_tgl.add_argument("slug")
+    p_tgc = tg_sub.add_parser("create", parents=[ai_common])
+    p_tgc.add_argument("slug")
+    p_tgc.add_argument("name")
+    p_tgc.add_argument("--revision-id", type=int, required=True)
+    p_tgc.add_argument("--note", default="")
+
+    p_mr = sub.add_parser("mr", parents=[ai_common], help="Manage merge requests")
+    mr_sub = p_mr.add_subparsers(dest="m_cmd", required=True)
+    p_mrl = mr_sub.add_parser("list", parents=[ai_common])
+    p_mrl.add_argument("slug")
+    p_mrl.add_argument("--state", default="")
+    p_mrc = mr_sub.add_parser("create", parents=[ai_common])
+    p_mrc.add_argument("slug")
+    p_mrc.add_argument("--source-branch-id", type=int, required=True)
+    p_mrc.add_argument("--target-branch-id", type=int)
+    p_mrc.add_argument("--title", default="")
+    p_mra = mr_sub.add_parser("approve", parents=[ai_common])
+    p_mra.add_argument("slug")
+    p_mra.add_argument("mr_id", type=int)
+    p_mrm = mr_sub.add_parser("merge", parents=[ai_common])
+    p_mrm.add_argument("slug")
+    p_mrm.add_argument("mr_id", type=int)
+
+    p_q = sub.add_parser("quality", parents=[ai_common], help="Tiered quality gate & WARNING waivers")
+    q_sub = p_q.add_subparsers(dest="q_cmd", required=True)
+    p_qr = q_sub.add_parser("report", parents=[ai_common])
+    p_qr.add_argument("slug")
+    p_qr.add_argument("--revision-id", type=int, required=True)
+    p_qe = q_sub.add_parser("eval", parents=[ai_common])
+    p_qe.add_argument("slug")
+    p_qe.add_argument("--revision-id", type=int, required=True)
+    p_qw = q_sub.add_parser("waive", parents=[ai_common])
+    p_qw.add_argument("slug")
+    p_qw.add_argument("--revision-id", type=int, required=True)
+    p_qw.add_argument("--rule-code", required=True)
+    p_qw.add_argument("--reason", required=True)
+
+    p_tok = sub.add_parser("token", parents=[ai_common], help="Manage scoped access tokens")
+    tok_sub = p_tok.add_subparsers(dest="tok_cmd", required=True)
+    p_tokl = tok_sub.add_parser("list", parents=[ai_common])
+    p_tokl.add_argument("--type", default="")
+    p_tokr = tok_sub.add_parser("revoke", parents=[ai_common])
+    p_tokr.add_argument("token_id", type=int)
+
+    p_sh = sub.add_parser("share", parents=[ai_common], help="Manage masked share views")
+    sh_sub = p_sh.add_subparsers(dest="sh_cmd", required=True)
+    p_shl = sh_sub.add_parser("list", parents=[ai_common])
+    p_shl.add_argument("slug")
+    p_shr = sh_sub.add_parser("revoke", parents=[ai_common])
+    p_shr.add_argument("slug")
+    p_shr.add_argument("share_view_id", type=int)
+
+    sub.add_parser("transfer", parents=[ai_common], help="List upload/transfer tasks")
+
+    p_ctb = sub.add_parser("contrib", parents=[ai_common], help="Open isolated external contribution session")
+    p_ctb.add_argument("--token", required=True)
+    p_ctb.add_argument("--title", default="")
+
     args = parser.parse_args(argv)
     try:
+        if args.cmd in ("branch", "tag", "mr", "quality", "token", "share", "transfer", "contrib"):
+            return sys.exit(cmd_v3(args))
         if args.cmd == "ai":
             return sys.exit(cmd_ai(args))
         if args.cmd == "doctor":

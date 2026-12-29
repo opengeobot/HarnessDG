@@ -36,6 +36,7 @@ import {
 } from './api'
 import { buildModelScopeTemplate, CopyButton, DatasetIntroView } from './datasetIntro'
 import { ChunkUploader } from './chunkUploader'
+import { BranchBar, MergeRequestsPanel, QualityGatePanel } from './branches'
 import { HistoryTable, Mark, Modal, modalityIcons, Pagination, StateBadge, useClientPagination } from './shared'
 
 let pendingEditReadmeDatasetId: number | null = null
@@ -605,7 +606,7 @@ export function DatasetDetailPage({
   onReload: (datasetId: number, revId?: number) => void
 }) {
   const { card: c, files, versions, blockers, batches, lineage } = detail
-  const [tab, setTab] = useState<'overview' | 'files' | 'ai' | 'diff' | 'quality' | 'audit'>('overview')
+  const [tab, setTab] = useState<'overview' | 'files' | 'ai' | 'diff' | 'mrs' | 'quality' | 'audit'>('overview')
   const [autoEditReadme] = useState(() => {
     if (pendingEditReadmeDatasetId === c.dataset_id && c.state === 'DRAFT') {
       pendingEditReadmeDatasetId = null
@@ -833,6 +834,13 @@ export function DatasetDetailPage({
       </div>
 
       {error && <p className="error">{error}</p>}
+      <BranchBar
+        workspaceId={workspace.id}
+        datasetId={c.dataset_id}
+        currentRevisionId={c.id}
+        isEditor={isEditor}
+        onSelectRevision={(revId) => onReload(c.dataset_id, revId)}
+      />
       {c.note && <p className="callout">审核备注：{c.note}</p>}
       {c.withdraw_reason && <p className="error">撤回原因：{c.withdraw_reason}</p>}
 
@@ -856,6 +864,7 @@ export function DatasetDetailPage({
         </button>
         <button className={tab === 'ai' ? 'active' : ''} onClick={() => setTab('ai')}>血缘与 AI 探索</button>
         <button className={tab === 'diff' ? 'active' : ''} onClick={() => setTab('diff')}>版本对比</button>
+        <button className={tab === 'mrs' ? 'active' : ''} onClick={() => setTab('mrs')}>合并请求</button>
         <button className={tab === 'quality' ? 'active' : ''} onClick={() => setTab('quality')}>
           质量与字典 {(blockers.length > 0 || c.missing_rows + c.duplicate_rows > 0) && <i className="dot" />}
         </button>
@@ -1272,6 +1281,16 @@ export function DatasetDetailPage({
         </div>
       )}
 
+      {tab === 'mrs' && (
+        <MergeRequestsPanel
+          workspaceId={workspace.id}
+          datasetId={c.dataset_id}
+          isEditor={isEditor}
+          isReviewer={isReviewer}
+          onMerged={(newRevId) => onReload(c.dataset_id, newRevId)}
+        />
+      )}
+
       {tab === 'quality' && (
         <section className="card pad">
           <div className="qualityHead">
@@ -1292,6 +1311,13 @@ export function DatasetDetailPage({
           <p style={{ marginTop: 10 }}>
             包含空值的记录 <b>{c.missing_rows}</b> 行 · 文件内重复记录 <b>{c.duplicate_rows}</b> 行
           </p>
+
+          <QualityGatePanel
+            workspaceId={workspace.id}
+            datasetId={c.dataset_id}
+            revisionId={c.id}
+            isReviewer={isReviewer}
+          />
 
           {isDraft && schemas.some((s) => s.published_version_id) && (
             <div className="upgradeBar">
