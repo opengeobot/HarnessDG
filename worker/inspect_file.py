@@ -15,6 +15,19 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 
+def _raise_csv_limit():
+    limit = min(sys.maxsize, 16 * 1024 * 1024)
+    while True:
+        try:
+            csv.field_size_limit(limit)
+            break
+        except OverflowError:
+            limit //= 2
+
+
+_raise_csv_limit()
+
+
 def unique_keys(items):
     obj = dict(items)
     if len(obj) != len(items):
@@ -172,7 +185,8 @@ def _validate_row_with_spec(row, line_no, spec, dict_lookup, errors, seen_sample
     return 0
 
 
-def inspect_structured(path, kind, destination, spec=None, links_dest=None, max_rows=None, max_bytes=None):
+def inspect_structured(path, kind, destination, spec=None, links_dest=None,
+                       max_rows=None, max_bytes=None, max_cols=200, max_row_bytes=65536, allow_sparse=False):
     if max_bytes is not None and path.stat().st_size > max_bytes:
         raise ValueError(f"结构化文件最大 {max_bytes // (1024 * 1024)} MiB，请拆分后再上传")
     total = missing = duplicate = links_count = 0
@@ -183,22 +197,32 @@ def inspect_structured(path, kind, destination, spec=None, links_dest=None, max_
     sample_id_field = (spec or {}).get("sample_id_field") or ""
     seen_unique = set()
 
+    encoding = "utf-8-sig"
+    if kind == "csv":
+        with path.open("rb") as fb:
+            raw_probe = fb.read(1024 * 1024)
+        try:
+            raw_probe.decode("utf-8-sig", errors="strict")
+        except UnicodeDecodeError:
+            encoding = "gb18030"
+
     links_handle = links_dest.open("w", encoding="utf-8") if links_dest else None
     try:
-        with path.open(encoding="utf-8-sig", newline="") as stream, destination.open("w", encoding="utf-8") as out:
+        with path.open(encoding=encoding, newline="") as stream, destination.open("w", encoding="utf-8") as out:
             for total, row in enumerate(records(stream, kind), start=1):
                 if max_rows is not None and total > max_rows:
                     raise ValueError(f"单个文件最多 {max_rows} 条记录")
-                if not isinstance(row, dict) or not row or len(row) > 200 or any(not k.strip() for k in row):
-                    raise ValueError(f"第 {total} 条记录应为含 1 至 200 个有效字段的对象")
-                if fields is None:
-                    fields = set(row)
-                if fields != row.keys():
-                    raise ValueError(f"第 {total} 条记录与首条记录的字段集合不同")
+                if not isinstance(row, dict) or not row or len(row) > max_cols or any(not k.strip() for k in row):
+                    raise ValueError(f"第 {total} 条记录应为含 1 至 {max_cols} 个有效字段的对象")
+                if not allow_sparse:
+                    if fields is None:
+                        fields = set(row)
+                    if fields != row.keys():
+                        raise ValueError(f"第 {total} 条记录与首条记录的字段集合不同")
                 encoded = canonical(row)
                 raw = encoded.encode()
-                if len(raw) > 65536:
-                    raise ValueError(f"第 {total} 条记录序列化后超过 64 KiB")
+                if max_row_bytes is not None and len(raw) > max_row_bytes:
+                    raise ValueError(f"第 {total} 条记录序列化后超过 {max_row_bytes // 1024} KiB")
                 digest = hashlib.sha256(raw).digest()
                 duplicate += digest in seen
                 seen.add(digest)
@@ -216,17 +240,40 @@ def inspect_structured(path, kind, destination, spec=None, links_dest=None, max_
     if not total:
         raise ValueError("文件中没有数据记录")
     result = dict(rows=total, missing=missing, duplicates=duplicate, sample_links_count=links_count)
+    if encoding != "utf-8-sig":
+        result["encoding"] = encoding
     if errors:
         result["errors"] = errors
     return result
 
 
+def _parse_webp_dimensions(head):
+    if len(head) < 30:
+        return None
+    chunk = head[12:16]
+    if chunk == b"VP8X":
+        w = 1 + int.from_bytes(head[24:27], "little")
+        h = 1 + int.from_bytes(head[27:30], "little")
+        return w, h
+    if chunk == b"VP8 " and len(head) >= 30 and head[23:26] == b"\x9d\x01\x2a":
+        w = int.from_bytes(head[26:28], "little") & 0x3FFF
+        h = int.from_bytes(head[28:30], "little") & 0x3FFF
+        return w, h
+    if chunk == b"VP8L" and len(head) >= 25 and head[20] == 0x2F:
+        b = int.from_bytes(head[21:25], "little")
+        w = (b & 0x3FFF) + 1
+        h = ((b >> 14) & 0x3FFF) + 1
+        return w, h
+    return None
+
+
 def inspect_media(path, kind):
     meta = {}
     try:
+        with path.open("rb") as f:
+            head = f.read(65536)
+        size = path.stat().st_size
         if kind == "image":
-            with path.open("rb") as f:
-                head = f.read(65536)
             if head.startswith(b"\x89PNG\r\n\x1a\n") and len(head) >= 24:
                 w, h = struct.unpack(">II", head[16:24])
                 meta = {"width": w, "height": h, "format": "png"}
@@ -245,23 +292,47 @@ def inspect_media(path, kind):
                         break
                     seg_len = struct.unpack(">H", head[i + 2:i + 4])[0]
                     i += 2 + seg_len
-            elif head.startswith(b"RIFF") and head[8:12] == b"WEBP" and len(head) >= 30:
-                if head[12:16] == b"VP8X":
-                    w = 1 + int.from_bytes(head[24:27], "little")
-                    h = 1 + int.from_bytes(head[27:30], "little")
-                    meta = {"width": w, "height": h, "format": "webp"}
-        elif kind == "audio" and path.suffix.lower() == ".wav":
-            with wave.open(str(path), "rb") as w:
-                frames = w.getnframes()
-                rate = w.getframerate()
-                meta = {
-                    "channels": w.getnchannels(),
-                    "sample_rate": rate,
-                    "duration_sec": round(frames / rate, 3) if rate else 0,
-                    "format": "wav",
-                }
+            elif head.startswith(b"RIFF") and head[8:12] == b"WEBP":
+                dims = _parse_webp_dimensions(head)
+                if dims:
+                    meta = {"width": dims[0], "height": dims[1], "format": "webp"}
+            elif head.startswith((b"II*\x00", b"MM\x00*")):
+                meta = {"format": "tiff", "bytes": size}
+        elif kind == "audio":
+            if (head.startswith(b"RIFF") and head[8:12] == b"WAVE") or path.suffix.lower() == ".wav":
+                with wave.open(str(path), "rb") as w:
+                    frames = w.getnframes()
+                    rate = w.getframerate()
+                    meta = {
+                        "channels": w.getnchannels(),
+                        "sample_rate": rate,
+                        "duration_sec": round(frames / rate, 3) if rate else 0,
+                        "format": "wav",
+                    }
+            elif head.startswith(b"fLaC"):
+                meta = {"format": "flac", "bytes": size}
+            elif head.startswith(b"OggS"):
+                meta = {"format": "ogg", "bytes": size}
+            elif head.startswith(b"ID3") or (len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0):
+                meta = {"format": "mp3", "bytes": size}
+        elif kind == "video":
+            if len(head) >= 12 and head[4:8] == b"ftyp":
+                meta = {"format": "mp4", "bytes": size}
+            elif head.startswith(b"\x1a\x45\xdf\xa3"):
+                meta = {"format": "webm", "bytes": size}
         elif kind == "text":
-            meta = {"bytes": path.stat().st_size}
+            meta = {"bytes": size}
+            if head.startswith(b"%PDF-"):
+                meta["format"] = "pdf"
+        else:
+            if head.startswith(b"%PDF-"):
+                meta = {"format": "pdf", "bytes": size}
+            elif len(head) >= 132 and head[128:132] == b"DICM":
+                meta = {"format": "dicom", "bytes": size}
+            elif head.startswith(b"PAR1"):
+                meta = {"format": "parquet", "bytes": size}
+            elif head.startswith(b"ARROW1"):
+                meta = {"format": "arrow", "bytes": size}
     except Exception:
         meta = {}
     return {"metadata": meta}
@@ -292,6 +363,9 @@ def main():
     parser.add_argument("--links-out")
     parser.add_argument("--max-rows", type=int)
     parser.add_argument("--max-bytes", type=int)
+    parser.add_argument("--max-cols", type=int, default=2000)
+    parser.add_argument("--max-row-bytes", type=int, default=4 * 1024 * 1024)
+    parser.add_argument("--allow-sparse", action="store_true")
     args = parser.parse_args()
 
     try:
@@ -303,7 +377,9 @@ def main():
             result = inspect_structured(
                 Path(args.input), args.kind, Path(args.out),
                 spec=spec, links_dest=links,
-                max_rows=args.max_rows, max_bytes=args.max_bytes
+                max_rows=args.max_rows, max_bytes=args.max_bytes,
+                max_cols=args.max_cols, max_row_bytes=args.max_row_bytes,
+                allow_sparse=args.allow_sparse,
             )
     except (UnicodeError, csv.Error, json.JSONDecodeError, RecursionError, OverflowError):
         result = {"error": "文件格式、嵌套深度或 UTF-8 编码无效"}

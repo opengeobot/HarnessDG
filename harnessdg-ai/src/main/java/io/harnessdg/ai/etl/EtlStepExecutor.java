@@ -646,6 +646,7 @@ public class EtlStepExecutor {
             String fmt = Objects.toString(r.get("format"), "").toLowerCase(Locale.ROOT);
             String reason = null;
             if (!allowed.isEmpty() && !fmt.isEmpty() && !allowed.contains(fmt)) reason = "不允许的媒体格式：" + fmt;
+            else if (minDur > 0 && dur <= 0) reason = "未知或无效时长（无法确认有效媒体）";
             else if (dur > 0 && dur < minDur) reason = "时长过短（" + dur + "s < " + minDur + "s）";
             else if (dur > 0 && maxDur > 0 && dur > maxDur) reason = "时长超限（" + dur + "s > " + maxDur + "s）";
             else if ("audio".equals(mod) && sr > 0 && sr < minSr) reason = "采样率过低（" + sr + "Hz < " + minSr + "Hz）";
@@ -843,7 +844,7 @@ public class EtlStepExecutor {
             } else if ("audio".equals(mod) || "video".equals(mod)) {
                 mediaTotal++;
                 double d = MultimodalExtractor.asDouble(r.get("duration_sec"));
-                if (d <= 0 || d >= 0.5) mediaValid++;
+                if (d >= 0.5) mediaValid++;
             }
         }
 

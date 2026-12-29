@@ -184,6 +184,36 @@ class InspectFileTest(unittest.TestCase):
             self.assertEqual(wmeta["sample_rate"], 16000)
             self.assertEqual(wmeta["duration_sec"], 0.5)
 
+            # Extensionless WAV (like CAS / raw object storage keys)
+            wav_no_ext = Path(tmp) / "deadbeef-no-suffix"
+            wav_no_ext.write_bytes(wav_p.read_bytes())
+            wmeta2 = inspect_file.inspect_media(wav_no_ext, "audio")["metadata"]
+            self.assertEqual(wmeta2["format"], "wav")
+            self.assertEqual(wmeta2["sample_rate"], 16000)
+            self.assertEqual(wmeta2["duration_sec"], 0.5)
+
+    def test_v3_gb18030_csv_and_sparse_jsonl_cli(self):
+        with TemporaryDirectory() as tmp:
+            csv_p = Path(tmp) / "gbk.csv"
+            out_p = Path(tmp) / "out.jsonl"
+            csv_p.write_bytes("姓名,备注\n陈洪梅,胃电图正常\n".encode("gb18030"))
+            res = inspect_file.inspect_structured(csv_p, "csv", out_p)
+            self.assertEqual(res["rows"], 1)
+            self.assertEqual(res.get("encoding"), "gb18030")
+            parsed = json.loads(out_p.read_text(encoding="utf-8").strip())
+            self.assertEqual(parsed["姓名"], "陈洪梅")
+
+            sparse_p = Path(tmp) / "sparse.jsonl"
+            sparse_out = Path(tmp) / "sparse_out.jsonl"
+            sparse_p.write_text('{"a":1}\n{"a":2,"b":"hi"}\n', encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, "-I", str(WORKER), "--mode", "structured", "--input", str(sparse_p),
+                 "--kind", "jsonl", "--out", str(sparse_out), "--allow-sparse"],
+                capture_output=True, text=True, check=True, timeout=15
+            )
+            sres = json.loads(proc.stdout)
+            self.assertEqual(sres["rows"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
