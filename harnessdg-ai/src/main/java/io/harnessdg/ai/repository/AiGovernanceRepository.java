@@ -218,6 +218,15 @@ public class AiGovernanceRepository {
         return db.queryForObject("SELECT state FROM revision WHERE id=?", String.class, rid);
     }
 
+    public long countRevisionRows(long rid) {
+        Long cnt = db.queryForObject("""
+                SELECT count(*)
+                FROM data_row dr JOIN manifest_entry m ON m.asset_id = dr.asset_id
+                WHERE m.revision_id = ?
+                """, Long.class, rid);
+        return cnt == null ? 0L : cnt;
+    }
+
     public List<String> listRevisionRows(long rid, int limit) {
         return db.queryForList("""
                 SELECT dr.payload::text
@@ -226,6 +235,29 @@ public class AiGovernanceRepository {
                 ORDER BY m.id, dr.ordinal
                 LIMIT ?
                 """, String.class, rid, limit);
+    }
+
+    public void streamRevisionRows(long rid, int batchSize, java.util.function.Consumer<String> consumer) {
+        long lastEntryId = Long.MIN_VALUE;
+        int lastOrdinal = Integer.MIN_VALUE;
+        int size = Math.max(100, Math.min(batchSize, 5000));
+        while (true) {
+            List<Map<String, Object>> page = db.queryForList("""
+                    SELECT m.id AS entry_id, dr.ordinal, dr.payload::text AS payload
+                    FROM data_row dr JOIN manifest_entry m ON m.asset_id = dr.asset_id
+                    WHERE m.revision_id = ?
+                      AND (m.id > ? OR (m.id = ? AND dr.ordinal > ?))
+                    ORDER BY m.id, dr.ordinal
+                    LIMIT ?
+                    """, rid, lastEntryId, lastEntryId, lastOrdinal, size);
+            if (page.isEmpty()) break;
+            for (var row : page) {
+                lastEntryId = ((Number) row.get("entry_id")).longValue();
+                lastOrdinal = ((Number) row.get("ordinal")).intValue();
+                consumer.accept(String.valueOf(row.get("payload")));
+            }
+            if (page.size() < size) break;
+        }
     }
 
     public List<Map<String, Object>> listRevisionAssets(long rid) {

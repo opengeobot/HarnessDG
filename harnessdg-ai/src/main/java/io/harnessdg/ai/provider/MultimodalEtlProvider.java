@@ -115,6 +115,9 @@ public class MultimodalEtlProvider implements AiGovernanceProvider {
         var summary = new LinkedHashMap<String, Object>();
         summary.put("input_rows", extracted.records().size());
         summary.put("output_rows", exec.records().size());
+        summary.put("removed_rows", Math.max(0, extracted.records().size() - exec.records().size()));
+        summary.put("rejected_rows", exec.rejectedSamples().size());
+        summary.put("truncated", Boolean.TRUE.equals(extracted.inspection().get("truncated")));
         summary.put("entity_count", exec.records().size());
         summary.put("source_count", ctx.sources().size());
         summary.put("source_modalities", extracted.modalities());
@@ -132,8 +135,7 @@ public class MultimodalEtlProvider implements AiGovernanceProvider {
                 outFmt, afterScore, qualityReport, exec.curatedAssets());
     }
 
-    private static final int MAX_SERIALIZED_ROW_BYTES = 60 * 1024;
-    private static final String TRUNCATED_SUFFIX = "…[truncated]";
+    private static final int MAX_SERIALIZED_ROW_BYTES = 4 * 1024 * 1024;
 
     private byte[] toJsonlBytes(List<Map<String, Object>> records) {
         if (records.isEmpty()) return new byte[0];
@@ -142,59 +144,44 @@ public class MultimodalEtlProvider implements AiGovernanceProvider {
             unionKeys.addAll(r.keySet());
         }
         StringBuilder sb = new StringBuilder();
+        int idx = 0;
         for (var r : records) {
+            idx++;
             Map<String, Object> aligned = new LinkedHashMap<>();
             for (String k : unionKeys) {
                 aligned.put(k, r.get(k));
             }
-            Map<String, Object> safe = ensureRowWithinByteLimit(aligned);
+            Map<String, Object> safe = ensureRowWithinByteLimit(aligned, idx);
             try {
                 sb.append(mapper.writeValueAsString(safe)).append('\n');
-            } catch (Exception ignored) {}
+            } catch (Exception ex) {
+                throw new io.harnessdg.common.exception.ApiError(422, "OUTPUT_SERIALIZE_ERROR",
+                        "第 " + idx + " 行 JSONL 序列化失败：" + ex.getMessage());
+            }
         }
         return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 
     private Map<String, Object> ensureRowWithinByteLimit(Map<String, Object> row) {
+        return ensureRowWithinByteLimit(row, -1);
+    }
+
+    private Map<String, Object> ensureRowWithinByteLimit(Map<String, Object> row, int rowIndex) {
         try {
             byte[] encoded = mapper.writeValueAsBytes(row);
             if (encoded.length <= MAX_SERIALIZED_ROW_BYTES) {
                 return row;
             }
-            Map<String, Object> copy = new LinkedHashMap<>(row);
-            int guard = 0;
-            while (guard++ < 32) {
-                encoded = mapper.writeValueAsBytes(copy);
-                if (encoded.length <= MAX_SERIALIZED_ROW_BYTES) break;
-                int excess = encoded.length - MAX_SERIALIZED_ROW_BYTES;
-                String longestKey = null;
-                int longestBytes = 0;
-                for (var e : copy.entrySet()) {
-                    if (e.getValue() instanceof String s) {
-                        int blen = s.getBytes(StandardCharsets.UTF_8).length;
-                        if (blen > longestBytes) {
-                            longestBytes = blen;
-                            longestKey = e.getKey();
-                        }
-                    }
-                }
-                if (longestKey == null || longestBytes <= 64) break;
-                String cur = (String) copy.get(longestKey);
-                int targetBytes = Math.max(32, longestBytes - excess - 256);
-                copy.put(longestKey, truncateUtf8(cur, targetBytes) + TRUNCATED_SUFFIX);
-            }
-            return copy;
+            throw new io.harnessdg.common.exception.ApiError(422, "OUTPUT_ROW_TOO_LARGE",
+                    (rowIndex > 0 ? "第 " + rowIndex + " 行" : "存在记录")
+                            + "序列化后达 " + encoded.length + " 字节，超过单行上限 "
+                            + MAX_SERIALIZED_ROW_BYTES + " 字节（已禁止静默裁剪，请使用切块算子拆分后再执行）");
+        } catch (io.harnessdg.common.exception.ApiError ae) {
+            throw ae;
         } catch (Exception ex) {
-            return row;
+            throw new io.harnessdg.common.exception.ApiError(422, "OUTPUT_SERIALIZE_ERROR",
+                    "输出记录序列化失败：" + ex.getMessage());
         }
-    }
-
-    private static String truncateUtf8(String s, int maxBytes) {
-        byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length <= maxBytes) return s;
-        int end = maxBytes;
-        while (end > 0 && (bytes[end] & 0xC0) == 0x80) end--;
-        return new String(bytes, 0, end, StandardCharsets.UTF_8);
     }
 
     private String buildReport(GovernanceContext ctx, MultimodalExtractor.ExtractionResult extracted,

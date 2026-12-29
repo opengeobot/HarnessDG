@@ -87,7 +87,9 @@ public class WorkerRunner {
                     "python3", "-I", workerPath,
                     "--mode", "structured", "--input", file.toString(),
                     "--kind", kind, "--out", rowsFile.toString(),
-                    "--links-out", linksFile.toString()
+                    "--links-out", linksFile.toString(),
+                    "--max-cols", "2000",
+                    "--max-row-bytes", "4194304"
             ));
             if (specJson != null && !specJson.isBlank() && !"{}".equals(specJson.strip())) {
                 specFile = Files.createTempFile(tempRoot, "spec-", ".json");

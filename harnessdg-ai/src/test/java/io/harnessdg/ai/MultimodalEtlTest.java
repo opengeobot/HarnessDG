@@ -104,6 +104,25 @@ class MultimodalEtlTest {
     }
 
     @Test
+    void unknownDurationAudioIsRejectedAndNotCountedAsValid() {
+        var exec = newExecutor();
+        UUID audUnknown = UUID.randomUUID();
+        List<SourceAsset> assets = List.of(
+                new SourceAsset(audUnknown, "default", "train", "unknown_audio", "audio", "audio", "S1", "k1", "sha-u1", 1000, 0, Map.of())
+        );
+        List<Map<String, Object>> records = List.of(
+                new LinkedHashMap<>(Map.of("_modality", "audio", "_asset_id", audUnknown.toString(), "_source_path", "unknown_audio",
+                        "sample_id", "S1", "sha256", "sha-u1", "duration_sec", 0.0, "sample_rate", 0, "format", ""))
+        );
+        var res = exec.execute(1L, records, assets,
+                List.of(EtlOperatorCatalog.step("s1", "audio_video_filter", "音频质检", Map.of("min_duration_sec", 0.5, "min_sample_rate", 8000))),
+                Map.of(), true);
+        assertEquals(0.0, ((Number) res.beforeQuality().get("multimodal_validity")).doubleValue(),
+                "zero/unknown duration audio must not count as valid media");
+        assertEquals(0, res.records().size(), "zero/unknown duration audio must be rejected when min_duration_sec > 0");
+    }
+
+    @Test
     void fieldMappingsAndCuratedAssetSlugNamespacingWork() {
         var repo = mock(io.harnessdg.ai.repository.AiGovernanceRepository.class);
         var store = mock(io.harnessdg.common.service.StorageService.class);
@@ -251,22 +270,24 @@ class MultimodalEtlTest {
 
         Set<String> expectedKeys = null;
         for (String line : lines) {
-            assertTrue(line.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 65536,
-                    "row exceeds 64 KiB limit: " + line.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+            assertTrue(line.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 4 * 1024 * 1024,
+                    "row exceeds 4 MiB limit: " + line.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+            assertFalse(line.contains("…[truncated]"), "long text must not be silently truncated");
             @SuppressWarnings("unchecked")
             Map<String, Object> row = mapper.readValue(line, Map.class);
             if (expectedKeys == null) expectedKeys = row.keySet();
             else assertEquals(expectedKeys, row.keySet(), "all JSONL lines must have identical key sets");
         }
 
-        // Verify with real worker/inspect_file.py
+        // Verify with real worker/inspect_file.py using formal 4 MiB limit
         java.nio.file.Path tmpIn = java.nio.file.Files.createTempFile("mm-test-", ".jsonl");
         java.nio.file.Path tmpOut = java.nio.file.Files.createTempFile("mm-out-", ".jsonl");
         try {
             java.nio.file.Files.write(tmpIn, res.csvBytes());
             java.nio.file.Path workerPath = java.nio.file.Path.of("../worker/inspect_file.py").toAbsolutePath().normalize();
             Process p = new ProcessBuilder("python3", "-I", workerPath.toString(),
-                    "--mode", "structured", "--input", tmpIn.toString(), "--kind", "jsonl", "--out", tmpOut.toString())
+                    "--mode", "structured", "--input", tmpIn.toString(), "--kind", "jsonl", "--out", tmpOut.toString(),
+                    "--max-cols", "2000", "--max-row-bytes", "4194304")
                     .start();
             String stdout = new String(p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
             assertEquals(0, p.waitFor());
@@ -278,5 +299,28 @@ class MultimodalEtlTest {
             java.nio.file.Files.deleteIfExists(tmpIn);
             java.nio.file.Files.deleteIfExists(tmpOut);
         }
+    }
+
+    @Test
+    void extractorStreamsAll20001RowsWithoutTruncation() {
+        var repo = mock(io.harnessdg.ai.repository.AiGovernanceRepository.class);
+        var store = mock(io.harnessdg.common.service.StorageService.class);
+        var worker = mock(io.harnessdg.common.service.WorkerRunner.class);
+        var extractor = new io.harnessdg.ai.etl.MultimodalExtractor(repo, store, worker, new ObjectMapper());
+        when(repo.listRevisionAssets(99L)).thenReturn(List.of());
+        when(repo.countRevisionRows(99L)).thenReturn(20001L);
+        doAnswer(inv -> {
+            java.util.function.Consumer<String> consumer = inv.getArgument(2);
+            for (int i = 1; i <= 20001; i++) {
+                consumer.accept("{\"id\":\"" + i + "\",\"v\":\"ok\"}");
+            }
+            return null;
+        }).when(repo).streamRevisionRows(eq(99L), anyInt(), any());
+
+        var res = extractor.extract(List.of(
+                new io.harnessdg.ai.etl.MultimodalExtractor.SourceRef(1L, 99L, "ws/big", "Big", 1)), false);
+        assertEquals(20001, res.records().size());
+        assertEquals(false, res.inspection().get("truncated"));
+        assertEquals(20001L, ((Number) res.inspection().get("total_rows_loaded")).longValue());
     }
 }

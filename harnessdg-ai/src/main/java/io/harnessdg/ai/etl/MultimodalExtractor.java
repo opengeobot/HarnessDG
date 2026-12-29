@@ -52,8 +52,11 @@ public class MultimodalExtractor {
     ) {}
 
     public ExtractionResult extract(List<SourceRef> sources, boolean previewMode) {
-        int rowLimitPerRev = previewMode ? 2000 : 20000;
-        int maxTextFilesPerRev = previewMode ? 30 : 200;
+        int rowLimitPerRev = previewMode ? 2000 : Integer.MAX_VALUE;
+        int maxTextFilesPerRev = previewMode ? 30 : Integer.MAX_VALUE;
+        long totalRowsAvailable = 0L;
+        long totalRowsLoaded = 0L;
+        boolean truncated = false;
 
         List<Map<String, Object>> records = new ArrayList<>();
         List<SourceAsset> allAssets = new ArrayList<>();
@@ -105,8 +108,8 @@ public class MultimodalExtractor {
                     String content = "";
                     try {
                         Path p = store.resolveVerified(storageKey, sha);
-                        byte[] raw = Files.readAllBytes(p);
-                        content = TextDecoding.decodeUtf8OrGb18030(raw, (int) Math.min(raw.length, MAX_TEXT_READ_BYTES));
+                        byte[] buf = readHeadBytes(p, (int) MAX_TEXT_READ_BYTES);
+                        content = TextDecoding.decodeUtf8OrGb18030(buf, buf.length);
                     } catch (Exception ignored) {}
                     var rec = new LinkedHashMap<String, Object>();
                     rec.put("_modality", "text");
@@ -180,44 +183,92 @@ public class MultimodalExtractor {
                 }
             }
 
-            // Tabular rows from data_row
+            // Tabular rows from data_row (full batched stream in formal mode; bounded sample in preview mode)
             Map<String, String> fieldMappings = src.fieldMappings() == null ? Map.of() : src.fieldMappings();
-            var rawRows = repo.listRevisionRows(src.revisionId(), rowLimitPerRev);
-            for (String json : rawRows) {
-                try {
-                    Map<String, Object> parsed = mapper.readValue(json, new TypeReference<>() {});
-                    var rec = new LinkedHashMap<String, Object>();
-                    rec.put("_modality", "tabular");
-                    rec.put("_source_dataset", src.slug());
-                    rec.put("_source_version", "v" + src.versionNumber());
-                    if (fieldMappings.isEmpty()) {
-                        rec.putAll(parsed);
-                    } else {
-                        for (var e : parsed.entrySet()) {
-                            rec.put(fieldMappings.getOrDefault(e.getKey(), e.getKey()), e.getValue());
-                        }
-                    }
-                    records.add(rec);
-                    srcRecords++;
-                } catch (Exception ignored) {}
+            int[] loadedForSrc = {0};
+            long srcTotalRows = repo.countRevisionRows(src.revisionId());
+            if (srcTotalRows <= 0 && !previewMode) {
+                // Unit tests may mock listRevisionRows without countRevisionRows
+                var fallback = repo.listRevisionRows(src.revisionId(), 20000);
+                srcTotalRows = fallback.size();
+                for (String json : fallback) {
+                    appendTabularRecord(records, src, fieldMappings, json);
+                    loadedForSrc[0]++;
+                }
+            } else if (previewMode) {
+                var rawRows = repo.listRevisionRows(src.revisionId(), rowLimitPerRev);
+                for (String json : rawRows) {
+                    appendTabularRecord(records, src, fieldMappings, json);
+                    loadedForSrc[0]++;
+                }
+                if (srcTotalRows > loadedForSrc[0]) truncated = true;
+            } else {
+                repo.streamRevisionRows(src.revisionId(), 2000, json -> {
+                    appendTabularRecord(records, src, fieldMappings, json);
+                    loadedForSrc[0]++;
+                });
             }
+            srcRecords += loadedForSrc[0];
+            totalRowsAvailable += srcTotalRows;
+            totalRowsLoaded += loadedForSrc[0];
 
-            sourceSummaries.add(Map.of(
-                    "dataset_id", src.datasetId(),
-                    "revision_id", src.revisionId(),
-                    "slug", src.slug(),
-                    "title", src.title(),
-                    "version", "v" + src.versionNumber(),
-                    "modalities", new ArrayList<>(srcModalities),
-                    "record_count", srcRecords
-            ));
+            var srcSummary = new LinkedHashMap<String, Object>();
+            srcSummary.put("dataset_id", src.datasetId());
+            srcSummary.put("revision_id", src.revisionId());
+            srcSummary.put("slug", src.slug());
+            srcSummary.put("title", src.title());
+            srcSummary.put("version", "v" + src.versionNumber());
+            srcSummary.put("modalities", new ArrayList<>(srcModalities));
+            srcSummary.put("record_count", srcRecords);
+            srcSummary.put("total_rows", srcTotalRows);
+            srcSummary.put("sampled_rows", loadedForSrc[0]);
+            srcSummary.put("preview_sampled", previewMode && srcTotalRows > loadedForSrc[0]);
+            sourceSummaries.add(srcSummary);
         }
 
         List<String> mods = new ArrayList<>(presentModalities);
         if (mods.isEmpty()) mods.add("tabular");
 
-        Map<String, Object> inspection = buildInspection(mods, modalityCounts, totalFiles, totalBytes, records, sourceSummaries);
+        Map<String, Object> inspection = new LinkedHashMap<>(
+                buildInspection(mods, modalityCounts, totalFiles, totalBytes, records, sourceSummaries));
+        inspection.put("preview_sampled", previewMode && truncated);
+        inspection.put("total_rows_available", totalRowsAvailable);
+        inspection.put("total_rows_loaded", totalRowsLoaded);
+        inspection.put("truncated", !previewMode && totalRowsLoaded < totalRowsAvailable);
         return new ExtractionResult(mods, records, allAssets, inspection);
+    }
+
+    private void appendTabularRecord(List<Map<String, Object>> records, SourceRef src,
+                                     Map<String, String> fieldMappings, String json) {
+        try {
+            Map<String, Object> parsed = mapper.readValue(json, new TypeReference<>() {});
+            var rec = new LinkedHashMap<String, Object>();
+            rec.put("_modality", "tabular");
+            rec.put("_source_dataset", src.slug());
+            rec.put("_source_version", "v" + src.versionNumber());
+            if (fieldMappings.isEmpty()) {
+                rec.putAll(parsed);
+            } else {
+                for (var e : parsed.entrySet()) {
+                    rec.put(fieldMappings.getOrDefault(e.getKey(), e.getKey()), e.getValue());
+                }
+            }
+            records.add(rec);
+        } catch (Exception ignored) {}
+    }
+
+    static byte[] readHeadBytes(Path p, int maxBytes) throws java.io.IOException {
+        try (var in = Files.newInputStream(p); var out = new java.io.ByteArrayOutputStream(Math.min(maxBytes, 65536))) {
+            byte[] chunk = new byte[8192];
+            int remaining = maxBytes;
+            while (remaining > 0) {
+                int n = in.read(chunk, 0, Math.min(chunk.length, remaining));
+                if (n < 0) break;
+                out.write(chunk, 0, n);
+                remaining -= n;
+            }
+            return out.toByteArray();
+        }
     }
 
     private Map<String, Object> buildInspection(List<String> modalities, Map<String, Integer> modalityCounts,

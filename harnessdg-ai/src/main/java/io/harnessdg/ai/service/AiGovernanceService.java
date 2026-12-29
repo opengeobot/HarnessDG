@@ -520,17 +520,24 @@ public class AiGovernanceService {
                             ? convertStringMap((Map<Object, Object>) fm) : Map.of();
 
                     List<Map<String, Object>> mappedRows = new ArrayList<>();
-                    for (String json : repo.listRevisionRows(sRid, 20000)) {
-                        Map<String, Object> row = mapper.readValue(json, new TypeReference<>() {});
-                        if (!fieldMappings.isEmpty()) {
-                            Map<String, Object> renamed = new LinkedHashMap<>();
-                            for (var e : row.entrySet()) {
-                                renamed.put(fieldMappings.getOrDefault(e.getKey(), e.getKey()), e.getValue());
+                    // multimodal_etl_engine reads directly from source snapshots via MultimodalExtractor; avoid double loading
+                    if (!"multimodal_etl_engine".equals(providerKey)) {
+                        repo.streamRevisionRows(sRid, 2000, json -> {
+                            try {
+                                Map<String, Object> row = mapper.readValue(json, new TypeReference<>() {});
+                                if (!fieldMappings.isEmpty()) {
+                                    Map<String, Object> renamed = new LinkedHashMap<>();
+                                    for (var e : row.entrySet()) {
+                                        renamed.put(fieldMappings.getOrDefault(e.getKey(), e.getKey()), e.getValue());
+                                    }
+                                    mappedRows.add(renamed);
+                                } else {
+                                    mappedRows.add(row);
+                                }
+                            } catch (Exception ex) {
+                                throw new ApiError(422, "SOURCE_ROW_PARSE_ERROR", "源数据行解析失败：" + ex.getMessage());
                             }
-                            mappedRows.add(renamed);
-                        } else {
-                            mappedRows.add(row);
-                        }
+                        });
                     }
                     slices.add(new AiGovernanceProvider.SourceSlice(sDid, sSlug, sTitle, sRid, sVer, mappedRows, List.of(), fieldMappings));
                 }
@@ -592,6 +599,10 @@ public class AiGovernanceService {
                         rows = inspected.rows();
                         missing = inspected.missing();
                         dup = inspected.duplicates();
+                        if (expectedRows > 0 && rows != expectedRows) {
+                            throw new ApiError(422, "OUTPUT_ROW_COUNT_MISMATCH",
+                                    "治理产物行数不守恒：声明输出 " + expectedRows + " 行，实际入库 " + rows + " 行");
+                        }
                     }
                     repo.updateAssetCounts(finalStored.assetId(), rows, missing, dup);
                     repo.upsertGovernedEntry(targetRid, finalStored.assetId(), entryPath, outKind);
