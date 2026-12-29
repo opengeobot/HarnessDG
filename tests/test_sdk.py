@@ -108,6 +108,25 @@ class SdkTest(unittest.TestCase):
         self.assertIn("mode=DERIVED_DATASET", captured["path"])
         self.assertIn("scope=all", captured["path"])
 
+    def test_cli_ai_accepts_trailing_workspace_and_json_flags(self):
+        from unittest.mock import MagicMock, patch
+        from harnessdg_sdk import cli
+        fake_client = MagicMock()
+        fake_client.ai_context.return_value = {"platform": "HarnessDG", "version": "2.3.0", "datasets_summary": {"total_datasets": 1}, "dictionaries": {}}
+        fake_client.ai_query.return_value = {"rows": [], "total_matched": 0}
+        fake_client.governance_providers.return_value = [{"key": "p", "display_name": "P", "supported_job_types": ["DERIVED_DATASET"]}]
+        with patch.object(cli.Client, "from_profile", return_value=fake_client) as fp, patch("builtins.print"):
+            for argv in [
+                ["ai", "context", "--workspace", "default", "--json"],
+                ["ai", "query", "ds", "--workspace", "default", "--filters", "[]", "--json"],
+                ["ai", "governance", "providers", "--workspace", "default"],
+                ["--json", "ai", "--workspace", "default", "context"],
+            ]:
+                with self.assertRaises(SystemExit) as cm:
+                    cli.main(argv)
+                self.assertEqual(cm.exception.code, 0, f"failed argv={argv}")
+                fp.assert_called_with("default")
+
 
 if __name__ == "__main__":
     unittest.main()
