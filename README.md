@@ -1,6 +1,6 @@
-# HarnessDG V2.2 — AI for Science 基础数据平台
+# HarnessDG V2.3 — AI for Science 基础数据平台
 
-面向 **AI for Science（科学智能）** 的多工作区数据集管理、治理与主数据底座平台。V2.2 在 V2.1 基础上新增**大模型配置与一键 AI 自动生成说明、主数据建模（MDM）与版本管理、AI 数据治理任务全生命周期维护、可复用 SKILL 技能库与共享导出**，并将后端重构为 **6 模块 Maven + 严格 MVC 分层架构**。
+面向 **AI for Science（科学智能）** 的多工作区数据集管理、治理与主数据底座平台。V2.3 在 V2.2 基础上参考「AI 辅助非技术人员实现 ETL 加工」范式重构 AI 治理模块，新增 **4 步引导式 `AI 加工工作台 (ETL)`、6 套快捷配方、14 类多模态算子（表格/文本/图像/音视频/PII 脱敏/AI 打标/MDM 融合）、沙箱试运行与四维质量评分门禁、零拷贝多模态入湖**（Flyway `V5__v23_multimodal_etl.sql`），并同步升级 Python SDK `2.3.0` 与 PRD。
 
 [产品需求（Markdown）](../docs/数据集管理治理系统PRD.md) · [产品需求（PDF）](../docs/数据集管理治理系统PRD.pdf) · [调研报告](../docs/ModelScope数据集管理调研.md)
 
@@ -10,7 +10,7 @@
 
 ```text
 HarnessDG/
-├── pom.xml                           # 父聚合 POM (Java 21, Spring Boot 3.5.11, 2.2.0)
+├── pom.xml                           # 父聚合 POM (Java 21, Spring Boot 3.5.11, 2.3.0)
 ├── harnessdg-common/                 # 核心异常/模型/SPI/基础设施/审计/存储/LLM
 │   └── io.harnessdg.common.{exception,model,spi,web,repository,service}
 ├── harnessdg-auth/                   # 账号认证/RBAC 拦截器/工作区管理
@@ -19,11 +19,11 @@ HarnessDG/
 │   └── io.harnessdg.dictionary.{repository,service,controller}
 ├── harnessdg-dataset/                # 数据集目录/版本流转/分块续传与 TAR 入湖
 │   └── io.harnessdg.dataset.{repository,service,controller}
-├── harnessdg-ai/                     # AI 探索查询/治理任务/MDM 主数据建模/SKILL 技能库
-│   └── io.harnessdg.ai.{spi,provider,repository,service,controller}
-└── harnessdg-app/                    # Spring Boot 启动入口 + Flyway V1–V4 + 打包可执行 Jar
+├── harnessdg-ai/                     # AI 探索/零代码多模态 ETL/治理任务/MDM/SKILL
+│   └── io.harnessdg.ai.{spi,etl,provider,repository,service,controller}
+└── harnessdg-app/                    # Spring Boot 启动入口 + Flyway V1–V5 + 打包可执行 Jar
     ├── io.harnessdg.Application
-    └── src/main/resources/{application.properties, db/migration/V1..V4}
+    └── src/main/resources/{application.properties, db/migration/V1..V5}
 ```
 
 - **严格 MVC 分层**：所有 `*Controller` 仅负责路由、参数校验与响应封装（**零 `JdbcTemplate`**）；业务与事务收敛在 `*Service`；所有 SQL 收敛在 `*Repository`。

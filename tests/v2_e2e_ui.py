@@ -609,9 +609,40 @@ def main() -> None:
             page.locator("nav.tabs").get_by_role("button", name="全部").click()
             shot(page, "06_catalog.png")
 
-            # ==================== V2.2 AI Governance Hub (4 sub-tabs) ====================
+            # ==================== V2.2 & V2.3 AI Governance Hub (5 sub-tabs) ====================
             page.locator("nav.subNav").get_by_role("button", name="AI 治理").click()
             page.wait_for_selector("h1:has-text('AI 数据治理与主数据中心')", timeout=10000)
+
+            # 0) V2.3 4-Step No-Code AI Multimodal ETL Studio
+            page.wait_for_selector("button.etlStepTab:has-text('1. 选源与智能探查')", timeout=10000)
+            page.locator(".recipeCard").first.click()
+            page.locator(".fieldChecklist input[type='checkbox']").first.check()
+            page.get_by_role("button", name="智能探查多模态数据").click()
+            page.wait_for_selector("h2:has-text('多模态探查与质量诊断结果')", timeout=20000)
+            assert_no_overflow(page, "etl-step1-1440")
+            shot(page, "26_etl_studio_inspect.png")
+
+            page.get_by_role("button", name="下一步：编排加工步骤").click()
+            page.wait_for_selector("h2:has-text('可视化零代码加工步骤链')", timeout=10000)
+            page.get_by_placeholder("例如：帮我清理多余空格").fill("清理多余空白、过滤空行、脱敏敏感信息并去重")
+            page.get_by_role("button", name="AI 生成加工流水线").click()
+            page.wait_for_selector("button:has-text('试运行预览（不落库）'):not([disabled])", timeout=45000)
+            page.wait_for_selector(".etlStepCard", timeout=10000)
+            assert_no_overflow(page, "etl-step2-1440")
+            shot(page, "27_etl_studio_plan.png")
+
+            page.get_by_role("button", name="试运行预览（不落库）").click()
+            page.wait_for_selector("h2:has-text('治理前后质量评分对比')", timeout=30000)
+            assert_no_overflow(page, "etl-step3-1440")
+            shot(page, "28_etl_studio_preview.png")
+
+            page.get_by_role("button", name="质量满意，前往确认落库").click()
+            page.wait_for_selector("h2:has-text('确认执行并生成规范高质量数据集')", timeout=10000)
+            page.get_by_placeholder("如 多模态高质量观测集_v1").fill("E2E零代码ETL高质量集")
+            page.get_by_role("button", name="确认执行并生成规范数据集").click()
+            page.wait_for_selector("h2:has-text('规范高质量数据集已生成')", timeout=60000)
+            assert_no_overflow(page, "etl-step4-1440")
+            shot(page, "29_etl_studio_done.png")
 
             # 1) LLM & Engine status tab — verify masked key & live connectivity test
             page.locator("nav.govSubTabs").get_by_role("button", name="大模型与引擎").click()

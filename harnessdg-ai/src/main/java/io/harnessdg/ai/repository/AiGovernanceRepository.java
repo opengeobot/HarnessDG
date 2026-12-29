@@ -60,29 +60,37 @@ public class AiGovernanceRepository {
     public void insertJob(UUID jobId, String code, long wid, String jobType, String name, String desc,
                           String providerKey, String sourcesJson, long targetDid, long targetRid,
                           String masterDomain, String entityKeyField, Long modelId, Long modelVersionId,
-                          Long skillId, String aiPrompt, String pipelineSpecJson, long createdBy) {
+                          Long skillId, String aiPrompt, String pipelineSpecJson,
+                          String sourceModalitiesJson, String etlStepsJson, String outputFormat,
+                          Long targetSchemaVersionId, long createdBy) {
         db.update("""
                 INSERT INTO ai_governance_job(
                     id, code, workspace_id, job_type, name, description, state, provider_key,
                     source_inputs, target_dataset_id, target_revision_id, master_domain, entity_key_field,
-                    master_model_id, master_model_version_id, skill_id, ai_prompt, pipeline_spec, created_by
-                ) VALUES (?,?,?,?,?,?,'DRAFT',?,?::jsonb,?,?,?,?,?,?,?,?,?::jsonb,?)
+                    master_model_id, master_model_version_id, skill_id, ai_prompt, pipeline_spec,
+                    source_modalities, etl_steps, output_format, target_schema_version_id, created_by
+                ) VALUES (?,?,?,?,?,?,'DRAFT',?,?::jsonb,?,?,?,?,?,?,?,?,?::jsonb,?::jsonb,?::jsonb,?,?,?)
                 """, jobId, code, wid, jobType, name, desc, providerKey,
                 sourcesJson, targetDid, targetRid, masterDomain, entityKeyField,
-                modelId, modelVersionId, skillId, aiPrompt, pipelineSpecJson, createdBy);
+                modelId, modelVersionId, skillId, aiPrompt, pipelineSpecJson,
+                sourceModalitiesJson, etlStepsJson, outputFormat, targetSchemaVersionId, createdBy);
     }
 
     public void updateJobDraft(UUID jobId, String name, String desc, String providerKey, Long skillId,
                                Long modelId, Long modelVersionId, String masterDomain, String entityKeyField,
-                               String srcJson, String specJson, String aiPrompt) {
+                               String srcJson, String specJson, String aiPrompt,
+                               String sourceModalitiesJson, String etlStepsJson, String outputFormat,
+                               Long targetSchemaVersionId) {
         db.update("""
                 UPDATE ai_governance_job
                 SET name=?, description=?, provider_key=?, skill_id=?, master_model_id=?, master_model_version_id=?,
                     master_domain=?, entity_key_field=?, source_inputs=?::jsonb, pipeline_spec=?::jsonb,
-                    ai_prompt=?, state='DRAFT', error_message='', updated_at=now()
+                    ai_prompt=?, source_modalities=?::jsonb, etl_steps=?::jsonb, output_format=?,
+                    target_schema_version_id=?, state='DRAFT', error_message='', updated_at=now()
                 WHERE id=?
                 """, name, desc, providerKey, skillId, modelId, modelVersionId,
-                masterDomain, entityKeyField, srcJson, specJson, aiPrompt, jobId);
+                masterDomain, entityKeyField, srcJson, specJson, aiPrompt,
+                sourceModalitiesJson, etlStepsJson, outputFormat, targetSchemaVersionId, jobId);
     }
 
     public void bindDatasetMasterModel(long targetDid, long modelId, long modelVersionId) {
@@ -116,12 +124,24 @@ public class AiGovernanceRepository {
                 """, summaryJson, logJson, jobId);
     }
 
-    public void setJobSucceeded(UUID jobId, String summaryJson, String logJson) {
+    public void setJobSucceeded(UUID jobId, String summaryJson, String logJson,
+                                Double qualityScore, String qualityReportJson, String etlStepsJson,
+                                String sourceModalitiesJson, String outputFormat) {
         db.update("""
                 UPDATE ai_governance_job SET state='SUCCEEDED', result_summary=?::jsonb,
-                execution_log=?::jsonb, run_count=run_count+1, finished_at=now(), updated_at=now()
+                execution_log=?::jsonb, quality_score=?, quality_report=?::jsonb,
+                etl_steps=COALESCE(?::jsonb, etl_steps),
+                source_modalities=COALESCE(?::jsonb, source_modalities),
+                output_format=COALESCE(?::varchar, output_format),
+                run_count=run_count+1, finished_at=now(), updated_at=now()
                 WHERE id=?
-                """, summaryJson, logJson, jobId);
+                """, summaryJson, logJson, qualityScore, qualityReportJson,
+                etlStepsJson, sourceModalitiesJson, outputFormat, jobId);
+    }
+
+    public void saveJobPreviewSnapshot(UUID jobId, String snapshotJson, Double qualityScore) {
+        db.update("UPDATE ai_governance_job SET preview_snapshot=?::jsonb, quality_score=COALESCE(?, quality_score), updated_at=now() WHERE id=?",
+                snapshotJson, qualityScore, jobId);
     }
 
     public void setJobFailed(UUID jobId, String errorMsg) {
@@ -174,11 +194,21 @@ public class AiGovernanceRepository {
                 """, String.class, rid, limit);
     }
 
-    public void insertCsvAsset(UUID assetId, long wid, String storageKey, String sha256, long bytes) {
+    public List<Map<String, Object>> listRevisionAssets(long rid) {
+        return db.queryForList("""
+                SELECT m.id AS entry_id, m.asset_id, m.subset, m.split, m.path, m.modality, m.sample_id,
+                       a.storage_key, a.sha256, a.bytes, a.kind, a.row_count, a.metadata
+                FROM manifest_entry m JOIN asset a ON a.id = m.asset_id
+                WHERE m.revision_id = ?
+                ORDER BY m.id
+                """, rid);
+    }
+
+    public void insertAsset(UUID assetId, long wid, String storageKey, String sha256, long bytes, String kind) {
         db.update("""
                 INSERT INTO asset(id, workspace_id, storage_key, sha256, bytes, kind, row_count, missing_rows, duplicate_rows, metadata)
-                VALUES (?,?,?,?,?,'csv',0,0,0,'{}'::jsonb)
-                """, assetId, wid, storageKey, sha256, bytes);
+                VALUES (?,?,?,?,?,?,0,0,0,'{}'::jsonb)
+                """, assetId, wid, storageKey, sha256, bytes, kind);
     }
 
     public void updateAssetCounts(UUID assetId, int rows, int missing, int duplicates) {
@@ -186,12 +216,22 @@ public class AiGovernanceRepository {
                 rows, missing, duplicates, assetId);
     }
 
-    public void upsertGovernedEntry(long targetRid, UUID assetId, String entryPath) {
+    public void linkCuratedAsset(long targetRid, UUID assetId, String subset, String split,
+                                 String path, String modality, String sampleId) {
         db.update("""
                 INSERT INTO manifest_entry(revision_id, asset_id, subset, split, path, modality, sample_id)
-                VALUES (?,?,'default','other',?,'csv','')
-                ON CONFLICT (revision_id, subset, split, path) DO UPDATE SET asset_id = EXCLUDED.asset_id
-                """, targetRid, assetId, entryPath);
+                VALUES (?,?,?,?,?,?,?)
+                ON CONFLICT (revision_id, subset, split, path) DO UPDATE SET
+                    asset_id = EXCLUDED.asset_id, modality = EXCLUDED.modality, sample_id = EXCLUDED.sample_id
+                """, targetRid, assetId, subset, split, path, modality, sampleId);
+    }
+
+    public void upsertGovernedEntry(long targetRid, UUID assetId, String entryPath, String modality) {
+        db.update("""
+                INSERT INTO manifest_entry(revision_id, asset_id, subset, split, path, modality, sample_id)
+                VALUES (?,?,'default','other',?,?,'')
+                ON CONFLICT (revision_id, subset, split, path) DO UPDATE SET asset_id = EXCLUDED.asset_id, modality = EXCLUDED.modality
+                """, targetRid, assetId, entryPath, modality);
     }
 
     public void updateTargetRevisionAfterRun(long targetRid, String readmeMd, String manifestDigest) {

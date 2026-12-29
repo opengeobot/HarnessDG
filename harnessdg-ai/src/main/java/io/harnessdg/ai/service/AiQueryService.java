@@ -126,7 +126,7 @@ public class AiQueryService {
 
         var out = new LinkedHashMap<String, Object>();
         out.put("platform", "HarnessDG AI for Science Data Platform");
-        out.put("version", "2.2.0");
+        out.put("version", "2.3.0");
         out.put("workspace", ws);
         out.put("roles", roles);
         out.put("dictionaries", options);

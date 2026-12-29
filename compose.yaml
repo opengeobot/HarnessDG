@@ -20,7 +20,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.backend
-    image: harnessdg-backend:2.2.0
+    image: harnessdg-backend:2.3.0
     restart: unless-stopped
     depends_on:
       postgres:
@@ -60,7 +60,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.web
-    image: harnessdg-web:2.2.0
+    image: harnessdg-web:2.3.0
     restart: unless-stopped
     depends_on:
       backend:

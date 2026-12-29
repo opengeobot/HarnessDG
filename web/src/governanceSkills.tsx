@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react'
 import { Copy, Download, Eye, Play, Plus, Trash2 } from 'lucide-react'
-import { api, GovernanceProvider, GovernanceSkill } from './api'
+import { api, GovernanceProvider, GovernanceSkill, modalityLabels } from './api'
 import { RichMarkdown } from './datasetIntro'
 import { Modal } from './shared'
 
@@ -136,6 +136,12 @@ export function GovernanceSkillsPanel({
                 </span>
                 <span className="metaPill">引擎: {s.recommended_provider}</span>
                 <span className="metaPill">复用 {s.usage_count} 次</span>
+                {(s.etl_steps_template || []).length > 0 && (
+                  <span className="metaPill cat">ETL {(s.etl_steps_template || []).length} 步</span>
+                )}
+                {(s.supported_modalities || []).map((m) => (
+                  <span key={m} className={`modalityBadge mod-${m}`}>{modalityLabels[m] || m}</span>
+                ))}
                 {(s.tags || '').split(/[,，]/).map((t) => t.trim()).filter(Boolean).map((t) => (
                   <span key={t} className="tagBadge">{t}</span>
                 ))}
@@ -213,6 +219,12 @@ export function GovernanceSkillsPanel({
           <RichMarkdown content={viewing.skill_md || '# 暂无正文'} />
           <h3 style={{ marginTop: 18, marginBottom: 8, fontSize: 14 }}>预设参数模板 (`pipeline_template`)</h3>
           <pre className="cmdBlock">{JSON.stringify(viewing.pipeline_template || {}, null, 2)}</pre>
+          {(viewing.etl_steps_template || []).length > 0 && (
+            <>
+              <h3 style={{ marginTop: 18, marginBottom: 8, fontSize: 14 }}>预设多模态 ETL 加工步骤 (`etl_steps_template`)</h3>
+              <pre className="cmdBlock">{JSON.stringify(viewing.etl_steps_template, null, 2)}</pre>
+            </>
+          )}
           <footer>
             <button onClick={() => exportSkill(viewing)}>
               <Download size={14} /> 导出 SKILL.md

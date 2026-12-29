@@ -140,6 +140,19 @@ export type GovernanceJob = {
   skill_code?: string | null
   ai_prompt?: string
   pipeline_spec?: Record<string, unknown>
+  source_modalities?: string[]
+  etl_steps?: EtlStep[]
+  output_format?: string
+  quality_score?: number | null
+  quality_report?: {
+    before_quality?: QualityScoreCard
+    after_quality?: QualityScoreCard
+    quality_delta?: number
+    step_metrics?: StepMetric[]
+    quality_gate?: { passed: boolean; summary: string; checks: { key: string; label: string; passed: boolean; detail: string }[]; mdm_conformance?: { attribute: string; required: boolean; non_null: number; null_rate: number; status: string }[] }
+    curated_asset_count?: number
+    rejected_count?: number
+  }
   result_summary: Record<string, unknown>
   execution_log?: { step: string; status: string; detail: string; at?: string }[]
   run_count?: number
@@ -242,6 +255,8 @@ export type GovernanceSkill = {
   summary: string
   skill_md: string
   pipeline_template: Record<string, unknown>
+  supported_modalities?: string[]
+  etl_steps_template?: EtlStep[]
   recommended_provider: string
   usage_count: number
   source_job_id?: string | null
@@ -288,6 +303,127 @@ export type DatasetProfile = {
   }
   data_profile: DatasetProfileCol[]
   sample_rows: Record<string, unknown>[]
+}
+
+export type EtlOperatorDef = {
+  op: string
+  name: string
+  category: string
+  modalities: string[]
+  description: string
+  default_params: Record<string, unknown>
+  param_schema: Record<string, string>
+}
+
+export type EtlStep = {
+  id: string
+  op: string
+  title: string
+  enabled: boolean
+  params: Record<string, unknown>
+}
+
+export type EtlRecipeDef = {
+  key: string
+  name: string
+  description: string
+  job_type: 'DERIVED_DATASET' | 'MASTER_DATA'
+  output_format: 'csv' | 'jsonl'
+  modalities: string[]
+  default_goal: string
+  steps: EtlStep[]
+}
+
+export type EtlCatalog = {
+  operators: EtlOperatorDef[]
+  recipes: EtlRecipeDef[]
+}
+
+export type EtlIssue = {
+  severity: 'high' | 'medium' | 'info'
+  category: string
+  title: string
+  detail: string
+  suggested_op: string
+  suggested_params: Record<string, unknown>
+}
+
+export type QualityScoreCard = {
+  completeness: number
+  uniqueness: number
+  standardization: number
+  multimodal_validity: number
+  overall_score: number
+  record_count: number
+}
+
+export type EtlInspection = {
+  modalities: string[]
+  modality_counts: Record<string, number>
+  total_files: number
+  total_bytes: number
+  total_records: number
+  columns: { column: string; inferred_type: string; non_null: number; null_rate: number; sample_values: string[]; has_pii?: boolean }[]
+  detected_pii_fields: string[]
+  issues: EtlIssue[]
+  source_summaries: { dataset_id: number; revision_id: number; slug: string; title: string; version: string; modalities: string[]; record_count: number }[]
+  sample_records?: Record<string, unknown>[]
+  before_quality?: QualityScoreCard
+}
+
+export type EtlPlanResult = {
+  llm_used: boolean
+  model: string
+  latency_ms: number
+  rationale: string
+  recommended_output_format: 'csv' | 'jsonl'
+  etl_steps: EtlStep[]
+  fallback_reason?: string
+  inspection?: EtlInspection
+}
+
+export type StepMetric = {
+  step_id: string
+  op: string
+  title: string
+  input_count: number
+  output_count: number
+  affected_count: number
+  removed_count: number
+  duration_ms: number
+  status: string
+  summary: string
+}
+
+export type EtlPreviewResult = {
+  source_modalities: string[]
+  input_count: number
+  output_count: number
+  curated_asset_count: number
+  before_quality: QualityScoreCard
+  after_quality: QualityScoreCard
+  quality_delta: number
+  step_metrics: StepMetric[]
+  before_samples: Record<string, unknown>[]
+  after_samples: Record<string, unknown>[]
+  rejected_samples: { step: string; reason: string; record: Record<string, unknown> }[]
+  quality_gate: {
+    passed: boolean
+    summary: string
+    checks: { key: string; label: string; passed: boolean; detail: string }[]
+    mdm_conformance?: { attribute: string; required: boolean; non_null: number; null_rate: number; status: string }[]
+  }
+  trace_steps: { step: string; status: string; detail: string; at?: string }[]
+}
+
+export const modalityLabels: Record<string, string> = {
+  tabular: '表格',
+  text: '文本',
+  image: '图像',
+  audio: '音频',
+  video: '视频',
+  binary: '二进制',
+  multimodal: '多模态',
 }
 
 export const datasetKindLabels: Record<string, string> = {
@@ -415,6 +551,8 @@ export const actions: Record<string, string> = {
   edit_readme: '更新说明文档',
   ai_generate_readme: 'AI 自动生成说明',
   ai_query: 'AI探索查询',
+  ai_etl_plan: 'AI 规划 ETL 流水线',
+  ai_etl_preview: 'ETL 试运行预览',
   ai_governance_create: '创建AI治理任务',
   ai_governance_edit: '编辑AI治理任务',
   ai_governance_run: '执行AI治理任务',

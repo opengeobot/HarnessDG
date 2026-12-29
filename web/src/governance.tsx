@@ -23,8 +23,10 @@ import {
   LlmStatus,
   LlmTestResult,
   MasterDataModel,
+  modalityLabels,
   states,
 } from './api'
+import { EtlStudio } from './etlStudio'
 import { MasterModelsPanel } from './masterModels'
 import { GovernanceSkillsPanel } from './governanceSkills'
 import { Modal } from './shared'
@@ -38,7 +40,8 @@ export function GovernancePage({
   canEdit: boolean
   onOpenDataset: (datasetId: number, revId?: number) => void
 }) {
-  const [subTab, setSubTab] = useState<'jobs' | 'models' | 'skills' | 'llm'>('jobs')
+  const [subTab, setSubTab] = useState<'studio' | 'jobs' | 'models' | 'skills' | 'llm'>('studio')
+  const [studioPresetSkill, setStudioPresetSkill] = useState<GovernanceSkill | null>(null)
   const [providers, setProviders] = useState<GovernanceProvider[]>([])
   const [jobs, setJobs] = useState<GovernanceJob[]>([])
   const [datasets, setDatasets] = useState<Card[]>([])
@@ -205,6 +208,9 @@ export function GovernancePage({
       </div>
 
       <nav className="tabs govSubTabs">
+        <button className={subTab === 'studio' ? 'active' : ''} onClick={() => setSubTab('studio')}>
+          AI 加工工作台 (ETL)
+        </button>
         <button className={subTab === 'jobs' ? 'active' : ''} onClick={() => setSubTab('jobs')}>
           治理任务维护 <span>{jobs.length}</span>
         </button>
@@ -221,6 +227,22 @@ export function GovernancePage({
 
       {error && <p className="error">{error}</p>}
       {notice && <p className="callout">{notice}</p>}
+
+      {subTab === 'studio' && (
+        <EtlStudio
+          workspaceId={workspaceId}
+          canEdit={canEdit}
+          datasets={datasets}
+          models={models}
+          skills={skills}
+          options={options}
+          llmConfigured={!!llmStatus?.configured}
+          presetSkill={studioPresetSkill}
+          onClearPreset={() => setStudioPresetSkill(null)}
+          onJobCompleted={() => { loadAll() }}
+          onOpenDataset={onOpenDataset}
+        />
+      )}
 
       {subTab === 'jobs' && (
         <div className="pageStack">
@@ -323,6 +345,13 @@ export function GovernancePage({
                             ) : j.master_domain ? (
                               <small>{j.master_domain} / {j.entity_key_field}</small>
                             ) : null}
+                            {(j.source_modalities || []).length > 0 && (
+                              <div className="tagChipRow" style={{ marginTop: 3 }}>
+                                {(j.source_modalities || []).map((m) => (
+                                  <span key={m} className={`modalityBadge mod-${m}`}>{modalityLabels[m] || m}</span>
+                                ))}
+                              </div>
+                            )}
                           </td>
                           <td>
                             <small><code>{j.provider_key}</code></small>
@@ -347,6 +376,7 @@ export function GovernancePage({
                             ) : j.result_summary && Object.keys(j.result_summary).length ? (
                               <small>
                                 输出 {String(j.result_summary.output_rows ?? j.result_summary.entity_count ?? '—')} 行
+                                {j.quality_score != null ? ` · 质量 ${j.quality_score}` : ''}
                                 {j.result_summary.llm_used ? ' · LLM' : ''}
                               </small>
                             ) : (
@@ -423,10 +453,15 @@ export function GovernancePage({
           canEdit={canEdit}
           providers={providers}
           onUseSkill={(skill) => {
-            const targetMode: 'DERIVED_DATASET' | 'MASTER_DATA' =
-              skill.applicable_mode === 'MASTER_DATA' ? 'MASTER_DATA' : 'DERIVED_DATASET'
-            setSubTab('jobs')
-            setJobModal({ mode: targetMode, presetSkill: skill })
+            if (skill.etl_steps_template && skill.etl_steps_template.length > 0) {
+              setStudioPresetSkill(skill)
+              setSubTab('studio')
+            } else {
+              const targetMode: 'DERIVED_DATASET' | 'MASTER_DATA' =
+                skill.applicable_mode === 'MASTER_DATA' ? 'MASTER_DATA' : 'DERIVED_DATASET'
+              setSubTab('jobs')
+              setJobModal({ mode: targetMode, presetSkill: skill })
+            }
           }}
         />
       )}
@@ -482,17 +517,18 @@ export function GovernancePage({
           </section>
 
           <section className="card pad">
-            <h2 style={{ marginBottom: 10 }}>AI for Science 科学数据底座能力成熟度（V2.2）</h2>
+            <h2 style={{ marginBottom: 10 }}>AI for Science 科学数据底座能力成熟度（V2.3）</h2>
             <div className="scroll">
               <table>
                 <thead><tr><th>核心维度</th><th>当前状态</th><th>后续演进重点</th></tr></thead>
                 <tbody>
-                  <tr><td>多模态与版本治理</td><td><span className="pill mint">已具备</span></td><td>增加 HDF5 / NetCDF / Parquet / DICOM 等专业科研格式原生解析与分片索引</td></tr>
+                  <tr><td>AI 辅助零代码多模态 ETL</td><td><span className="pill mint">V2.3 上线</span></td><td>扩充 HDF5 / NetCDF / Parquet / DICOM 等科研格式原生解析与分布式执行</td></tr>
+                  <tr><td>隐私安全与质量评分门禁</td><td><span className="pill mint">V2.3 上线</span></td><td>增加自定义脱敏词库、下载水印与 DUA 在线审批</td></tr>
                   <tr><td>AI 语义理解与探索</td><td><span className="pill mint">已增强</span></td><td>增加向量/语义检索与原生 MCP Server，供外部科研 Agent 零代码发现数据</td></tr>
                   <tr><td>AI 智能文档生成</td><td><span className="pill mint">V2.2 上线</span></td><td>支持多模态样本视觉摘要与引用文献自动关联核验</td></tr>
                   <tr><td>主数据建模与治理 (MDM)</td><td><span className="pill mint">V2.2 上线</span></td><td>支持跨工作区主数据发布订阅、模糊相似度匹配与自动变更告警</td></tr>
-                  <tr><td>治理 SKILL 共享沉淀</td><td><span className="pill mint">V2.2 上线</span></td><td>支持 SKILL 在线导入/版本差异对比及评测基准评分</td></tr>
-                  <tr><td>科研 FAIR 合规与安全</td><td><span className="pill amber">待补齐</span></td><td>DOI/CSTR 持久化标识、RO-Crate 导出、PII 敏感信息自动脱敏与物理量单位校验</td></tr>
+                  <tr><td>治理 SKILL 共享沉淀</td><td><span className="pill mint">V2.3 增强</span></td><td>支持 SKILL 在线导入/版本差异对比及评测基准评分</td></tr>
+                  <tr><td>科研 FAIR 合规出版</td><td><span className="pill amber">待补齐</span></td><td>DOI/CSTR 持久化标识、RO-Crate 导出与物理量单位一致性校验</td></tr>
                 </tbody>
               </table>
             </div>
@@ -546,8 +582,10 @@ function JobDetailModal({
   onClose: () => void
 }) {
   const rs = job.result_summary || {}
+  const qr = job.quality_report || {}
+  const stepMetrics = qr.step_metrics || []
   const colMap = (rs.column_mappings as Record<string, string>) || {}
-  const conformance = (rs.mdm_conformance as { attribute: string; required: boolean; non_null: number; null_rate: number; status: string }[]) || []
+  const conformance = (rs.mdm_conformance as { attribute: string; required: boolean; non_null: number; null_rate: number; status: string }[]) || qr.quality_gate?.mdm_conformance || []
   const logs = job.execution_log || []
 
   return (
@@ -606,6 +644,32 @@ function JobDetailModal({
           )}
         </div>
       </div>
+
+      {qr.before_quality && qr.after_quality && (
+        <div className="card pad" style={{ marginBottom: 14 }}>
+          <div className="inline" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+            <strong style={{ fontSize: 14 }}>治理前后质量评分</strong>
+            <span className={`pill ${(qr.quality_delta ?? 0) >= 0 ? 'mint' : 'rose'}`}>
+              {qr.before_quality.overall_score} → {qr.after_quality.overall_score}（{(qr.quality_delta ?? 0) >= 0 ? '+' : ''}{qr.quality_delta ?? 0}）
+            </span>
+          </div>
+          {stepMetrics.length > 0 && (
+            <div className="scroll">
+              <table>
+                <thead><tr><th>步骤</th><th>算子</th><th>输入</th><th>输出</th><th>影响</th><th>移除</th></tr></thead>
+                <tbody>
+                  {stepMetrics.map((sm) => (
+                    <tr key={sm.step_id}>
+                      <td>{sm.title}</td><td><code>{sm.op}</code></td><td>{sm.input_count}</td>
+                      <td>{sm.output_count}</td><td>{sm.affected_count}</td><td>{sm.removed_count}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {logs.length > 0 && (
         <div style={{ marginBottom: 14 }}>

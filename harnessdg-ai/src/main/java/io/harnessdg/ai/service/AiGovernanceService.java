@@ -2,6 +2,7 @@ package io.harnessdg.ai.service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.harnessdg.ai.etl.EtlOperatorCatalog;
 import io.harnessdg.ai.repository.AiGovernanceRepository;
 import io.harnessdg.ai.spi.AiGovernanceProvider;
 import io.harnessdg.auth.service.AuthService;
@@ -49,7 +50,10 @@ public class AiGovernanceService {
         this.skills = skills;
         this.mapper = mapper;
         for (var p : providerBeans) {
-            if ("llm_ai_agent".equals(p.key())) providers.put(p.key(), p);
+            if ("multimodal_etl_engine".equals(p.key())) providers.put(p.key(), p);
+        }
+        for (var p : providerBeans) {
+            if ("llm_ai_agent".equals(p.key())) providers.putIfAbsent(p.key(), p);
         }
         for (var p : providerBeans) {
             providers.putIfAbsent(p.key(), p);
@@ -77,7 +81,8 @@ public class AiGovernanceService {
 
     private Map<String, Object> normalizeJob(Map<String, Object> raw) {
         var out = new LinkedHashMap<>(raw);
-        for (String key : List.of("source_inputs", "pipeline_spec", "result_summary", "execution_log")) {
+        for (String key : List.of("source_inputs", "pipeline_spec", "result_summary", "execution_log",
+                "source_modalities", "etl_steps", "quality_report", "preview_snapshot")) {
             Object v = out.get(key);
             if (v != null && !(v instanceof Map<?, ?>) && !(v instanceof List<?>)) {
                 try {
@@ -199,11 +204,24 @@ public class AiGovernanceService {
             pipelineSpec.putAll((Map<String, Object>) ps);
         }
 
+        List<Map<String, Object>> etlSteps = EtlOperatorCatalog.sanitizeSteps(body.get("etl_steps"));
+        if (etlSteps.isEmpty() && !skillSpec.isEmpty()) {
+            etlSteps = EtlOperatorCatalog.sanitizeSteps(skillSpec.get("etl_steps_template"));
+        }
+        List<String> sourceModalities = body.get("source_modalities") instanceof List<?> ml
+                ? ml.stream().map(String::valueOf).toList() : List.of();
+        String outputFormat = Objects.toString(body.get("output_format"),
+                Objects.toString(pipelineSpec.get("output_format"), "csv")).strip().toLowerCase(Locale.ROOT);
+        if (!Set.of("csv", "jsonl").contains(outputFormat)) outputFormat = "csv";
+        Long targetSchemaVersionId = body.get("target_schema_version_id") instanceof Number n ? n.longValue() : null;
+
         UUID jobId = UUID.randomUUID();
         String code = shortCode();
         repo.insertJob(jobId, code, wid, jobType, name, desc, providerKey,
                 worker.toJson(normalizedSources), targetDid, targetRid, masterDomain, entityKeyField,
-                modelId, modelVersionId, skillId, aiPrompt, worker.toJson(pipelineSpec), actor.userId());
+                modelId, modelVersionId, skillId, aiPrompt, worker.toJson(pipelineSpec),
+                worker.toJson(sourceModalities), worker.toJson(etlSteps), outputFormat,
+                targetSchemaVersionId, actor.userId());
 
         if (skillId != null) skills.incrementUsage(skillId);
 
@@ -271,9 +289,27 @@ public class AiGovernanceService {
         if (body.get("pipeline_spec") instanceof Map<?, ?> ps) {
             specJson = worker.toJson(ps);
         }
+        String modsJson = Objects.toString(cur.get("source_modalities"), "[]");
+        if (body.get("source_modalities") instanceof List<?> ml) {
+            modsJson = worker.toJson(ml);
+        }
+        String stepsJson = Objects.toString(cur.get("etl_steps"), "[]");
+        if (body.containsKey("etl_steps")) {
+            stepsJson = worker.toJson(EtlOperatorCatalog.sanitizeSteps(body.get("etl_steps")));
+        }
+        String outFmt = Objects.toString(cur.get("output_format"), "csv");
+        if (body.containsKey("output_format")) {
+            String f = Objects.toString(body.get("output_format"), "csv").strip().toLowerCase(Locale.ROOT);
+            if (Set.of("csv", "jsonl").contains(f)) outFmt = f;
+        }
+        Long targetSchemaVerId = cur.get("target_schema_version_id") instanceof Number n ? n.longValue() : null;
+        if (body.containsKey("target_schema_version_id")) {
+            targetSchemaVerId = body.get("target_schema_version_id") instanceof Number n ? n.longValue() : null;
+        }
 
         repo.updateJobDraft(jobId, name, desc, providerKey, skillId, modelId, modelVersionId,
-                masterDomain, entityKeyField, srcJson, specJson, aiPrompt);
+                masterDomain, entityKeyField, srcJson, specJson, aiPrompt,
+                modsJson, stepsJson, outFmt, targetSchemaVerId);
 
         Long targetDid = cur.get("target_dataset_id") instanceof Number n ? n.longValue() : null;
         Long targetRid = cur.get("target_revision_id") instanceof Number n ? n.longValue() : null;
@@ -304,6 +340,9 @@ public class AiGovernanceService {
         if (src.get("skill_id") != null) req.put("skill_id", src.get("skill_id"));
         req.put("ai_prompt", Objects.toString(src.get("ai_prompt"), ""));
         req.put("pipeline_spec", src.get("pipeline_spec"));
+        req.put("source_modalities", src.get("source_modalities") instanceof List<?> l ? l : List.of());
+        req.put("etl_steps", src.get("etl_steps") instanceof List<?> l ? l : List.of());
+        req.put("output_format", Objects.toString(src.get("output_format"), "csv"));
         req.put("auto_run", Boolean.TRUE.equals(body.get("auto_run")));
         var cloned = createJob(actor, wid, req);
         audit.record(wid, null, null, actor, "ai_governance_clone", "ai_governance_job",
@@ -382,6 +421,8 @@ public class AiGovernanceService {
         skillReq.put("summary", Objects.toString(job.get("description"), "由任务 " + job.get("code") + " 沉淀"));
         skillReq.put("skill_md", md.toString());
         skillReq.put("pipeline_template", tpl);
+        skillReq.put("supported_modalities", job.get("source_modalities") instanceof List<?> ml && !ml.isEmpty() ? ml : List.of("tabular"));
+        skillReq.put("etl_steps_template", job.get("etl_steps") instanceof List<?> el ? el : List.of());
         skillReq.put("recommended_provider", job.get("provider_key"));
         skillReq.put("source_job_id", jobId.toString());
         skillReq.put("publish_now", Boolean.TRUE.equals(body.get("publish_now")));
@@ -423,6 +464,9 @@ public class AiGovernanceService {
                     Objects.toString(job.get("source_inputs"), "[]"), new TypeReference<>() {});
             Map<String, Object> pipelineSpec = mapper.readValue(
                     Objects.toString(job.get("pipeline_spec"), "{}"), new TypeReference<>() {});
+            List<Map<String, Object>> etlSteps = mapper.readValue(
+                    Objects.toString(job.get("etl_steps"), "[]"), new TypeReference<>() {});
+            String outputFormat = Objects.toString(job.get("output_format"), "csv");
 
             Map<String, Object> skillSpec = job.get("skill_id") instanceof Number n
                     ? skills.resolveAccessibleSkillSpec(wid, n.longValue()) : Map.of();
@@ -462,7 +506,8 @@ public class AiGovernanceService {
                     Objects.toString(job.get("entity_key_field"), ""),
                     pipelineSpec, slices,
                     Objects.toString(job.get("ai_prompt"), ""),
-                    skillSpec, masterModelSpec
+                    skillSpec, masterModelSpec,
+                    wid, etlSteps, outputFormat, Map.of()
             );
             var res = provider.execute(ctx);
 
@@ -471,19 +516,27 @@ public class AiGovernanceService {
                 return getJob(actor, wid, jobId);
             }
 
-            byte[] csvBytes = res.csvBytes();
-            StorageService.StoredObject stored = store.storeDirect(wid, new ByteArrayInputStream(csvBytes), csvBytes.length);
+            String outKind = "jsonl".equalsIgnoreCase(res.outputFormat()) ? "jsonl" : "csv";
+            byte[] outBytes = res.csvBytes();
+            StorageService.StoredObject stored = store.storeDirect(wid, new ByteArrayInputStream(outBytes), outBytes.length);
             Path rawPath = store.resolveVerified(stored.storageKey(), stored.sha256());
-            repo.insertCsvAsset(stored.assetId(), wid, stored.storageKey(), stored.sha256(), stored.bytes());
+            repo.insertAsset(stored.assetId(), wid, stored.storageKey(), stored.sha256(), stored.bytes(), outKind);
 
-            var inspected = worker.inspectStructuredAndStageRows(stored.assetId(), rawPath, "csv", "{}", "", null);
+            var inspected = worker.inspectStructuredAndStageRows(stored.assetId(), rawPath, outKind, "{}", "", null);
             int rows = inspected.error() == null ? inspected.rows() : 0;
             int missing = inspected.error() == null ? inspected.missing() : 0;
             int dup = inspected.error() == null ? inspected.duplicates() : 0;
             repo.updateAssetCounts(stored.assetId(), rows, missing, dup);
 
             String entryPath = "governed/" + res.filename();
-            repo.upsertGovernedEntry(targetRid, stored.assetId(), entryPath);
+            repo.upsertGovernedEntry(targetRid, stored.assetId(), entryPath, outKind);
+
+            // Zero-copy link curated non-tabular multimodal assets into target dataset revision
+            if (res.curatedAssets() != null) {
+                for (var ca : res.curatedAssets()) {
+                    repo.linkCuratedAsset(targetRid, ca.assetId(), ca.subset(), ca.split(), ca.path(), ca.modality(), ca.sampleId());
+                }
+            }
 
             String newDigest = transfers.computeRevisionManifestDigest(targetRid);
             repo.updateTargetRevisionAfterRun(targetRid, res.reportMarkdown(), newDigest);
@@ -501,7 +554,14 @@ public class AiGovernanceService {
             summary.put("output_bytes", stored.bytes());
             summary.put("manifest_digest", newDigest);
 
-            repo.setJobSucceeded(jobId, worker.toJson(summary), worker.toJson(res.traceSteps()));
+            String qReportJson = worker.toJson(res.qualityReport() == null ? Map.of() : res.qualityReport());
+            String usedStepsJson = res.qualityReport() != null && res.qualityReport().get("etl_steps") instanceof List<?> usedSteps
+                    ? worker.toJson(usedSteps) : null;
+            String usedModsJson = res.qualityReport() != null && res.qualityReport().get("source_modalities") instanceof List<?> usedMods
+                    ? worker.toJson(usedMods) : null;
+
+            repo.setJobSucceeded(jobId, worker.toJson(summary), worker.toJson(res.traceSteps()),
+                    res.qualityScore(), qReportJson, usedStepsJson, usedModsJson, outKind);
             audit.record(wid, targetDid, targetRid, actor, "ai_governance_run", "ai_governance_job",
                     jobId.toString(), null, "SUCCESS", job.get("code") + " -> " + rows + " 行", summary);
             return getJob(actor, wid, jobId);

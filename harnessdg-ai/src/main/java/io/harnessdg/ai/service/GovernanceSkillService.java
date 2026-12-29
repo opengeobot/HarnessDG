@@ -58,6 +58,8 @@ public class GovernanceSkillService {
     private Map<String, Object> normalize(Map<String, Object> raw, long viewerWid) {
         var m = new LinkedHashMap<>(raw);
         m.put("pipeline_template", parseJson(m.get("pipeline_template"), Map.of()));
+        m.put("supported_modalities", parseJson(m.get("supported_modalities"), List.of("tabular")));
+        m.put("etl_steps_template", parseJson(m.get("etl_steps_template"), List.of()));
         long ownerWid = ((Number) m.get("workspace_id")).longValue();
         m.put("is_owner_workspace", ownerWid == viewerWid);
         return m;
@@ -130,8 +132,10 @@ public class GovernanceSkillService {
         }
 
         String tplJson = toJson(body.get("pipeline_template") instanceof Map<?, ?> m ? m : Map.of());
+        String modalitiesJson = toJson(body.get("supported_modalities") instanceof List<?> ml && !ml.isEmpty() ? ml : List.of("tabular"));
+        String etlStepsJson = toJson(body.get("etl_steps_template") instanceof List<?> el ? el : List.of());
         long sid = repo.insertSkill(wid, code, name, category, mode, visibility, 1, state,
-                tags, summary, skillMd, tplJson, recProvider, sourceJobId, actor.userId());
+                tags, summary, skillMd, tplJson, modalitiesJson, etlStepsJson, recProvider, sourceJobId, actor.userId());
 
         audit.record(wid, null, null, actor, "skill_create", "ai_governance_skill",
                 String.valueOf(sid), null, "SUCCESS", code + " · " + name + " (" + visibility + ")",
@@ -162,14 +166,20 @@ public class GovernanceSkillService {
                 : Objects.toString(cur.get("recommended_provider"), "llm_ai_agent");
         String oldTpl = Objects.toString(cur.get("pipeline_template"), "{}");
         String newTpl = body.get("pipeline_template") instanceof Map<?, ?> m ? toJson(m) : oldTpl;
+        String oldMods = Objects.toString(cur.get("supported_modalities"), "[\"tabular\"]");
+        String newMods = body.get("supported_modalities") instanceof List<?> ml ? toJson(ml) : oldMods;
+        String oldSteps = Objects.toString(cur.get("etl_steps_template"), "[]");
+        String newSteps = body.get("etl_steps_template") instanceof List<?> el ? toJson(el) : oldSteps;
 
         int nextVer = ((Number) cur.get("version")).intValue();
-        boolean bodyChanged = !skillMd.equals(Objects.toString(cur.get("skill_md"), "")) || !newTpl.equals(oldTpl);
+        boolean bodyChanged = !skillMd.equals(Objects.toString(cur.get("skill_md"), ""))
+                || !newTpl.equals(oldTpl) || !newSteps.equals(oldSteps);
         if ("PUBLISHED".equals(cur.get("state")) && bodyChanged) {
             nextVer += 1;
         }
 
-        repo.updateSkill(sid, name, category, mode, visibility, nextVer, tags, summary, skillMd, newTpl, recProvider, actor.userId());
+        repo.updateSkill(sid, name, category, mode, visibility, nextVer, tags, summary, skillMd, newTpl,
+                newMods, newSteps, recProvider, actor.userId());
         audit.record(wid, null, null, actor, "skill_update", "ai_governance_skill",
                 String.valueOf(sid), null, "SUCCESS", cur.get("code") + " v" + nextVer, Map.of("visibility", visibility));
         return getSkill(actor, wid, sid);
@@ -203,6 +213,8 @@ public class GovernanceSkillService {
                 (String) src.get("applicable_mode"), visibility, 1, "DRAFT",
                 (String) src.get("tags"), (String) src.get("summary"), (String) src.get("skill_md"),
                 toJson(src.get("pipeline_template") instanceof Map<?, ?> m ? m : Map.of()),
+                toJson(src.get("supported_modalities") instanceof List<?> ml ? ml : List.of("tabular")),
+                toJson(src.get("etl_steps_template") instanceof List<?> el ? el : List.of()),
                 (String) src.get("recommended_provider"), null, actor.userId());
         audit.record(wid, null, null, actor, "skill_clone", "ai_governance_skill",
                 String.valueOf(newId), null, "SUCCESS", src.get("code") + " -> " + newCode, Map.of("source_skill_id", sid));
@@ -224,10 +236,13 @@ public class GovernanceSkillService {
     public String exportSkillMarkdown(Principal actor, long wid, long sid) {
         var s = getSkill(actor, wid, sid);
         String tplPretty;
+        String stepsPretty;
         try {
             tplPretty = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(s.get("pipeline_template"));
+            stepsPretty = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(s.get("etl_steps_template"));
         } catch (Exception e) {
             tplPretty = "{}";
+            stepsPretty = "[]";
         }
         return "---\n"
                 + "name: " + Objects.toString(s.get("name"), "") + "\n"
@@ -235,13 +250,16 @@ public class GovernanceSkillService {
                 + "version: v" + Objects.toString(s.get("version"), "1") + "\n"
                 + "category: " + Objects.toString(s.get("category"), "") + "\n"
                 + "applicable_mode: " + Objects.toString(s.get("applicable_mode"), "BOTH") + "\n"
+                + "supported_modalities: " + Objects.toString(s.get("supported_modalities"), "[\"tabular\"]") + "\n"
                 + "visibility: " + Objects.toString(s.get("visibility"), "WORKSPACE") + "\n"
-                + "recommended_provider: " + Objects.toString(s.get("recommended_provider"), "llm_ai_agent") + "\n"
+                + "recommended_provider: " + Objects.toString(s.get("recommended_provider"), "multimodal_etl_engine") + "\n"
                 + "tags: " + Objects.toString(s.get("tags"), "") + "\n"
                 + "---\n\n"
                 + Objects.toString(s.get("skill_md"), "")
                 + "\n\n## 预设治理参数模板 (`pipeline_template`)\n\n```json\n"
-                + tplPretty + "\n```\n";
+                + tplPretty + "\n```\n"
+                + "\n## 预设 ETL 加工步骤模板 (`etl_steps_template`)\n\n```json\n"
+                + stepsPretty + "\n```\n";
     }
 
     public Map<String, Object> resolveAccessibleSkillSpec(long wid, long sid) {

@@ -348,6 +348,39 @@ class Client:
     def distill_skill(self, job_id: str, payload: Optional[dict] = None) -> dict:
         return self.json("POST", self._ws(f"/ai/governance/jobs/{job_id}/distill-skill"), payload or {})
 
+    def preview_governance_job(self, job_id: str) -> dict:
+        return self.json("POST", self._ws(f"/ai/governance/jobs/{job_id}/preview"))
+
+    # --- V2.3 AI-Assisted Multimodal ETL Studio APIs ---
+    def etl_catalog(self) -> dict:
+        return self.json("GET", self._ws("/ai/etl/catalog"))
+
+    def etl_inspect(self, source_inputs: list) -> dict:
+        return self.json("POST", self._ws("/ai/etl/inspect"), {"source_inputs": source_inputs})
+
+    def etl_plan(self, source_inputs: list, user_goal: str = "", job_type: str = "DERIVED_DATASET",
+                 recipe_key: str = "", current_steps: Optional[list] = None,
+                 master_model_version_id: Optional[int] = None, skill_id: Optional[int] = None) -> dict:
+        body: dict = {
+            "source_inputs": source_inputs,
+            "user_goal": user_goal,
+            "job_type": job_type,
+            "recipe_key": recipe_key,
+            "current_steps": current_steps or [],
+        }
+        if master_model_version_id is not None:
+            body["master_model_version_id"] = master_model_version_id
+        if skill_id is not None:
+            body["skill_id"] = skill_id
+        return self.json("POST", self._ws("/ai/etl/plan"), body)
+
+    def etl_preview(self, source_inputs: list, etl_steps: list,
+                    master_model_version_id: Optional[int] = None) -> dict:
+        body: dict = {"source_inputs": source_inputs, "etl_steps": etl_steps}
+        if master_model_version_id is not None:
+            body["master_model_version_id"] = master_model_version_id
+        return self.json("POST", self._ws("/ai/etl/preview"), body)
+
     # --- V2.2 LLM, Master Data Models (MDM) & Governance SKILL APIs ---
     def llm_status(self) -> dict:
         return self.json("GET", self._ws("/ai/llm/status"))
