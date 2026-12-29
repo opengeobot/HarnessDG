@@ -7,9 +7,14 @@ import io.harnessdg.common.exception.ApiError;
 import io.harnessdg.common.model.Principal;
 import io.harnessdg.common.service.AuditService;
 import io.harnessdg.common.service.CasService;
+import io.harnessdg.common.service.StorageService;
+import io.harnessdg.common.service.WorkerRunner;
+import io.harnessdg.common.spi.StructuredRowReader;
 import io.harnessdg.dataset.repository.BranchAndMrRepository;
 import io.harnessdg.dataset.repository.DatasetRepository;
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
@@ -53,6 +58,9 @@ public class MergeRequestService {
     private final CasService cas;
     private final QualityGateService qualityGate;
     private final TransferService transfers;
+    private final StructuredRowReader rowReader;
+    private final StorageService store;
+    private final WorkerRunner worker;
     private final TransactionTemplate tx;
     private final ObjectMapper mapper;
 
@@ -61,7 +69,9 @@ public class MergeRequestService {
 
     public MergeRequestService(BranchAndMrRepository repo, DatasetRepository datasetRepo, AuthService auth,
                                AuditService audit, CasService cas, QualityGateService qualityGate,
-                               TransferService transfers, TransactionTemplate tx, ObjectMapper mapper) {
+                               TransferService transfers, StructuredRowReader rowReader,
+                               StorageService store, WorkerRunner worker,
+                               TransactionTemplate tx, ObjectMapper mapper) {
         this.repo = repo;
         this.datasetRepo = datasetRepo;
         this.auth = auth;
@@ -69,6 +79,9 @@ public class MergeRequestService {
         this.cas = cas;
         this.qualityGate = qualityGate;
         this.transfers = transfers;
+        this.rowReader = rowReader;
+        this.store = store;
+        this.worker = worker;
         this.tx = tx;
         this.mapper = mapper;
     }
@@ -233,6 +246,7 @@ public class MergeRequestService {
     // ---- Service endpoints ----
 
     @Transactional
+    @SuppressWarnings("unchecked")
     public Map<String, Object> createMergeRequest(Principal actor, long wid, long did, Map<String, Object> body) {
         auth.requireWorkspaceRole(actor, wid, "editor");
         repo.lockDataset(wid, did);
@@ -242,7 +256,10 @@ public class MergeRequestService {
                 : ((Number) repo.findDefaultBranch(did).get("id")).longValue();
         String title = Objects.toString(body.get("title"), "").strip();
         String desc = Objects.toString(body.get("description"), "").strip();
-        return createInternal(wid, did, srcBranchId, tgtBranchId, title, desc, actor.userId(), "user:" + actor.username(), actor);
+        Map<String, Object> reqPolicy = body.get("merge_policy") instanceof Map<?, ?> mp
+                ? new LinkedHashMap<>((Map<String, Object>) mp) : Map.of();
+        return createInternal(wid, did, srcBranchId, tgtBranchId, title, desc, actor.userId(),
+                "user:" + actor.username(), actor, reqPolicy);
     }
 
     /** Called by isolated external contribution service (created_by = null, zero admin borrowing). */
@@ -250,11 +267,13 @@ public class MergeRequestService {
     public Map<String, Object> createMergeRequestFromContrib(long wid, long did, long srcBranchId, long tgtBranchId,
                                                              String title, String description, String actorLabel) {
         repo.lockDataset(wid, did);
-        return createInternal(wid, did, srcBranchId, tgtBranchId, title, description, null, actorLabel, null);
+        return createInternal(wid, did, srcBranchId, tgtBranchId, title, description, null, actorLabel, null, Map.of());
     }
 
+    @SuppressWarnings("unchecked")
     private Map<String, Object> createInternal(long wid, long did, long srcBranchId, long tgtBranchId,
-                                               String title, String desc, Long createdBy, String actorLabel, Principal actor) {
+                                               String title, String desc, Long createdBy, String actorLabel,
+                                               Principal actor, Map<String, Object> reqPolicy) {
         check(srcBranchId != tgtBranchId, "源分支与目标分支不能相同");
         var srcBranch = repo.findBranch(did, srcBranchId);
         var tgtBranch = repo.findBranch(did, tgtBranchId);
@@ -263,7 +282,10 @@ public class MergeRequestService {
             throw new ApiError(422, "EMPTY_SOURCE_BRANCH", "源分支尚无已发布修订，无法创建合并请求");
         }
         Long tgtBaseRevId = asLong(tgtBranch.get("head_revision_id"));
-        String policyJson = Objects.toString(tgtBranch.get("merge_policy_json"), "{}");
+        Map<String, Object> mergedPolicy = new LinkedHashMap<>(parseObjectMap(tgtBranch.get("merge_policy_json")));
+        if (reqPolicy != null && !reqPolicy.isEmpty()) mergedPolicy.putAll(reqPolicy);
+        String policyJson = toJson(mergedPolicy);
+
         var graph = repo.loadParentGraphForDataset(did);
         LcaResult lca = findLca(graph, srcRevId, tgtBaseRevId);
 
@@ -272,22 +294,82 @@ public class MergeRequestService {
         Map<String, ManifestFile> tgtMap = tgtBaseRevId == null ? Map.of() : loadManifestMap(tgtBaseRevId);
 
         ThreeWayResult res = threeWayMergeFiles(baseMap, srcMap, tgtMap, lca.multiLca(), Map.of());
-        String candidateDigest = computeCandidateDigest(res.candidate());
+        Map<String, ManifestFile> finalCandidate = new TreeMap<>(res.candidate());
+        List<ConflictItem> finalConflicts = new ArrayList<>();
+        List<Map<String, Object>> finalResLog = new ArrayList<>(res.resolutionLog());
+        String mergeStrategy = "FILE_THREE_WAY";
+
+        boolean rowMergeEnabled = Boolean.TRUE.equals(mergedPolicy.get("row_merge_enabled"));
+        String pk = Objects.toString(mergedPolicy.get("primary_key"), "").strip();
+        if (rowMergeEnabled && !pk.isEmpty() && !lca.multiLca()) {
+            String cStrat = Objects.toString(mergedPolicy.get("conflict_strategy"), "").strip();
+            String tsField = Objects.toString(mergedPolicy.get("timestamp_field"), "").strip();
+            Map<String, String> fOverrides = mergedPolicy.get("field_overrides") instanceof Map<?, ?> fo
+                    ? toStringMap(fo) : Map.of();
+            var rmPolicy = new RowLevelMergeEngine.RowMergePolicy(pk, cStrat, tsField, fOverrides);
+            for (ConflictItem ci : res.conflicts()) {
+                ManifestFile sFile = srcMap.get(ci.key());
+                ManifestFile tFile = tgtMap.get(ci.key());
+                if ("SAME_PATH_DIFF_CONTENT".equals(ci.kind()) && sFile != null && tFile != null
+                        && Set.of("csv", "json", "jsonl", "parquet").contains(sFile.modality().toLowerCase(Locale.ROOT))
+                        && Set.of("csv", "json", "jsonl", "parquet").contains(tFile.modality().toLowerCase(Locale.ROOT))) {
+                    ManifestFile bFile = baseMap.get(ci.key());
+                    var bRows = bFile == null ? List.<Map<String, Object>>of() : rowReader.readAssetAllRows(bFile.assetId());
+                    var sRows = rowReader.readAssetAllRows(sFile.assetId());
+                    var tRows = rowReader.readAssetAllRows(tFile.assetId());
+                    var rmRes = RowLevelMergeEngine.merge(bRows, sRows, tRows, rmPolicy);
+                    if (rmRes.hasConflicts()) {
+                        for (var rc : rmRes.conflicts()) {
+                            finalConflicts.add(new ConflictItem(ci.key(), rc.kind(), rc.message(), ci.baseSha(), ci.sourceSha(), ci.targetSha()));
+                        }
+                    } else {
+                        byte[] mergedCsv = renderMergedCsv(rmRes.columns(), rmRes.mergedRows());
+                        StorageService.StoredObject stored = store.storeDirect(wid, new ByteArrayInputStream(mergedCsv), mergedCsv.length);
+                        Path rawPath = store.resolveVerified(stored.storageKey(), stored.sha256());
+                        datasetRepo.insertAsset(stored.assetId(), wid, stored.storageKey(), stored.sha256(), stored.bytes(), "csv");
+                        cas.registerAssetInCas(wid, stored.assetId(), stored.storageKey(), stored.sha256());
+                        var inspected = worker.inspectStructuredAndStageRows(stored.assetId(), rawPath, "csv", "{}", "", null);
+                        datasetRepo.updateAssetCounts(stored.assetId(), inspected.rows(), inspected.missing(), inspected.duplicates());
+                        if (inspected.rows() > 0) {
+                            cas.materializeParquetForAsset(wid, stored.assetId(), stored.storageKey(), stored.sha256(), "csv", inspected.rows());
+                        }
+                        finalCandidate.put(ci.key(), new ManifestFile(sFile.subset(), sFile.split(), sFile.path(),
+                                stored.assetId(), stored.sha256(), stored.bytes(), "csv", sFile.sampleId()));
+                        finalResLog.addAll(rmRes.auditSamples());
+                        mergeStrategy = "ROW_LEVEL_PK";
+                    }
+                } else {
+                    finalConflicts.add(ci);
+                }
+            }
+        } else {
+            finalConflicts.addAll(res.conflicts());
+        }
+
+        Map<String, Object> diffSummary = new LinkedHashMap<>(res.diffSummary());
+        diffSummary.put("conflict_count", finalConflicts.size());
+        diffSummary.put("total_candidate_files", finalCandidate.size());
+        diffSummary.put("merge_strategy", mergeStrategy);
+
+        String candidateDigest = computeCandidateDigest(finalCandidate);
         var qrOpt = repo.findLatestQualityReport(srcRevId);
         Long qrId = qrOpt.map(m -> asLong(m.get("id"))).orElse(null);
         String qrDigest = qrOpt.map(m -> Objects.toString(m.get("report_digest"), "").strip()).orElse("");
-        String state = !res.conflicts().isEmpty() ? "CONFLICT"
+        String state = !finalConflicts.isEmpty() ? "CONFLICT"
                 : (qrOpt.map(m -> "BLOCKED".equals(m.get("gate_status"))).orElse(false) ? "BLOCKED" : "READY");
 
         String finalTitle = title.isEmpty() ? ("合并 " + srcBranch.get("name") + " -> " + tgtBranch.get("name")) : title;
         long mrId = repo.insertMergeRequest(wid, did, srcBranchId, tgtBranchId, srcRevId, tgtBaseRevId, lca.lcaId(),
                 finalTitle, desc, state, policyJson,
-                toJson(serializeCandidate(res.candidate())), candidateDigest,
-                toJson(res.diffSummary()), toJson(res.conflicts()),
-                "{}", toJson(res.resolutionLog()), qrId, qrDigest, createdBy, actorLabel);
+                toJson(serializeCandidate(finalCandidate)), candidateDigest,
+                toJson(diffSummary), toJson(finalConflicts),
+                "{}", toJson(finalResLog), qrId, qrDigest, createdBy, actorLabel);
+        if (!"FILE_THREE_WAY".equals(mergeStrategy)) {
+            repo.updateMergeStrategy(mrId, mergeStrategy);
+        }
         audit.record(wid, did, srcRevId, actor, "mr_create", "merge_request", String.valueOf(mrId),
-                null, "SUCCESS", finalTitle + " [" + state + "]",
-                Map.of("conflicts", res.conflicts().size(), "candidate_digest", candidateDigest));
+                null, "SUCCESS", finalTitle + " [" + state + "/" + mergeStrategy + "]",
+                Map.of("conflicts", finalConflicts.size(), "candidate_digest", candidateDigest));
         return repo.findMergeRequest(did, mrId);
     }
 
@@ -496,6 +578,11 @@ public class MergeRequestService {
                 );
             }
 
+            // Rebuild matching sample_link rows so query and downloadable asset stay consistent
+            if (tgtBaseRevId != null) {
+                repo.copyMatchingSampleLinks(tgtBaseRevId, newRevId);
+            }
+
             // Evaluate & freeze quality gate on merged revision
             qualityGate.evaluateAndFreezeForPublish(actor, wid, did, newRevId);
             String manifestDigest = transfers.computeRevisionManifestDigest(newRevId);
@@ -566,6 +653,42 @@ public class MergeRequestService {
         } catch (Exception e) {
             return Map.of();
         }
+    }
+
+    private Map<String, Object> parseObjectMap(Object raw) {
+        if (raw == null) return Map.of();
+        try {
+            return mapper.readValue(raw.toString(), new TypeReference<>() {});
+        } catch (Exception e) {
+            return Map.of();
+        }
+    }
+
+    private static Map<String, String> toStringMap(Map<?, ?> raw) {
+        Map<String, String> out = new LinkedHashMap<>();
+        raw.forEach((k, v) -> out.put(String.valueOf(k), String.valueOf(v)));
+        return out;
+    }
+
+    private static byte[] renderMergedCsv(List<String> cols, List<Map<String, Object>> rows) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.join(",", cols.stream().map(MergeRequestService::csvEsc).toList())).append('\n');
+        for (var r : rows) {
+            List<String> vals = new ArrayList<>(cols.size());
+            for (String c : cols) {
+                Object v = r.get(c);
+                vals.add(csvEsc(v == null ? "" : String.valueOf(v)));
+            }
+            sb.append(String.join(",", vals)).append('\n');
+        }
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String csvEsc(String s) {
+        if (s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r")) {
+            return "\"" + s.replace("\"", "\"\"") + "\"";
+        }
+        return s;
     }
 
     private List<Map<String, Object>> parseListMap(Object raw) {

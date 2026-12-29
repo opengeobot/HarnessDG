@@ -1,5 +1,6 @@
 package io.harnessdg.common.spi;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -15,6 +16,19 @@ public interface StructuredRowReader {
     record FieldRow(String path, long ordinal, String value) {}
 
     RowPage readAssetRowsPage(UUID assetId, int page, int pageSize);
+
+    default List<Map<String, Object>> readAssetAllRows(UUID assetId) {
+        List<Map<String, Object>> all = new ArrayList<>();
+        int page = 1;
+        while (true) {
+            RowPage rp = readAssetRowsPage(assetId, page, 200);
+            if (rp.rows().isEmpty()) break;
+            all.addAll(rp.rows());
+            if (all.size() >= rp.total() || rp.rows().size() < 200) break;
+            page++;
+        }
+        return all;
+    }
 
     long countRevisionRows(long revisionId);
 

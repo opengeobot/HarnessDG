@@ -164,6 +164,24 @@ public class BranchAndMrRepository {
         return newRid;
     }
 
+    public void updateMergeStrategy(long mrId, String strategy) {
+        db.update("UPDATE merge_request SET merge_strategy=?, updated_at=clock_timestamp() WHERE id=?", strategy, mrId);
+    }
+
+    public void copyMatchingSampleLinks(long srcRevId, long tgtRevId) {
+        db.update("""
+                INSERT INTO sample_link(revision_id, subset, split, sample_id, source_entry_id, target_entry_id, relation)
+                SELECT ?, sl.subset, sl.split, sl.sample_id, ts.id, tt.id, sl.relation
+                FROM sample_link sl
+                JOIN manifest_entry ss ON ss.id = sl.source_entry_id
+                JOIN manifest_entry st ON st.id = sl.target_entry_id
+                JOIN manifest_entry ts ON ts.revision_id = ? AND ts.subset = ss.subset AND ts.split = ss.split AND ts.path = ss.path
+                JOIN manifest_entry tt ON tt.revision_id = ? AND tt.subset = st.subset AND tt.split = st.split AND tt.path = st.path
+                WHERE sl.revision_id = ?
+                ON CONFLICT DO NOTHING
+                """, tgtRevId, tgtRevId, tgtRevId, srcRevId);
+    }
+
     public void insertManifestEntryDirect(long revId, UUID assetId, String subset, String split,
                                           String path, String modality, String sampleId) {
         db.update("""
